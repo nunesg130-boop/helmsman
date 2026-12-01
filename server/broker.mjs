@@ -34,6 +34,7 @@ import { createOperationsMonitor } from "./monitor.mjs";
 import { createPersistentCache } from "./persistent-cache.mjs";
 import { createAcknowledgementStore } from "./acknowledgements.mjs";
 import { createSecurityMarkStore } from "./security-marks.mjs";
+import { createSecurityAlertStore, createSecurityWatcher } from "./security-watch.mjs";
 import { createLaunchpadIconStore } from "./launchpad-icons.mjs";
 import { migrateLegacyLaunchpad } from "./launchpad-migrate.mjs";
 import { launchpadFrameOrigins } from "./launchpad-schema.mjs";
@@ -3707,6 +3708,29 @@ export async function createBroker(options = {}) {
   } catch {
     log("Helmsman agent storage is unavailable; the agent is disabled for this run.");
   }
+
+  // The security watcher polls the engine's fix plan and pushes new or
+  // escalated fix-now items and engine silence through the agent's Home
+  // Assistant target, on its own budget. It runs and stops with the agent.
+  let securityWatcher = null;
+  if (agent) {
+    try {
+      const securityAgent = agent;
+      securityWatcher = createSecurityWatcher({
+        readPlan: () => controlPlane.readSecurityRoute("plan"),
+        notify: (title, message) => securityAgent.notifySecurity(title, message),
+        alertsConfigured: () => securityAgent.securityAlerts().configured,
+        timeZone: () => securityAgent.securityAlerts().timeZone,
+        store: await createSecurityAlertStore({ dataDir, guard: options.stateGuard }),
+        log
+      });
+      controlPlane.setSecurityAlertsStatus(() => securityWatcher.status());
+      securityWatcher.start();
+    } catch {
+      securityWatcher = null;
+      log("Helmsman security alert storage is unavailable; security alerts are off for this run.");
+    }
+  }
   monitor.subscribe?.((snapshot) => {
     try {
       diagnostics.checks(snapshot);
@@ -3977,7 +4001,9 @@ export async function createBroker(options = {}) {
     if (shuttingDown) return;
     shuttingDown = true;
     monitor.stop();
-    agentStopping = agent?.stop() || null;
+    agentStopping = agent || securityWatcher
+      ? Promise.all([agent?.stop(), securityWatcher?.stop()]).then(() => {})
+      : null;
     seerrRequestMetadata.close();
     mediaArtwork.close();
     seerrSeriesSeasonCache.clear();

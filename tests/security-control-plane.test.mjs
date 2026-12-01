@@ -347,7 +347,7 @@ test("no security connection configured: available:false, reason NOT_CONFIGURED"
     const missing = await get(context, authentication, "/api/v2/security/plan");
     assert.equal(missing.status, 200, JSON.stringify(missing.json));
     // No marks store in this harness: marks are unknown, not empty.
-    assert.deepEqual(missing.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: null });
+    assert.deepEqual(missing.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: null, alerts: { off: true } });
 
     const engine = await createEngine(context, authentication, { enabled: false });
     for (const pathname of ["/api/v2/security/plan", "/api/v2/security/in-depth/machines"]) {
@@ -660,7 +660,7 @@ test("security reads survive a Jellyfin outage", async () => {
     const plan = await request(port, "/api/v2/security/plan", owner);
     assert.equal(plan.status, 200, JSON.stringify(plan.json));
     assert.notEqual(plan.json?.code, "JELLYFIN_AUTH_UNAVAILABLE");
-    assert.deepEqual(plan.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: {} });
+    assert.deepEqual(plan.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: {}, alerts: { off: true } });
     const machines = await request(port, "/api/v2/security/in-depth/machines", owner);
     assert.equal(machines.status, 200, JSON.stringify(machines.json));
   } finally {
@@ -725,4 +725,66 @@ test("security cache: one in-flight load per key, and a bounded number of keys",
   let reloaded = 0;
   await cache.get("a", async () => { reloaded += 1; return {}; });
   assert.equal(reloaded, 1);
+});
+
+test("readSecurityRoute reads the engine server-side without a session", async () => {
+  const plan = { computedAt: 1, stale: false, items: [{ id: PLAN_ID, tier: 1 }] };
+  let failing = false;
+  const context = await start({
+    securityCacheTtlMs: 0,
+    read: () => {
+      if (failing) throw Object.assign(new Error("down"), { code: "UNREACHABLE" });
+      return plan;
+    }
+  });
+  try {
+    // No connection yet: NOT_CONFIGURED, and nothing is read.
+    assert.deepEqual(await context.controlPlane.readSecurityRoute("plan"), {
+      available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null
+    });
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    const result = await context.controlPlane.readSecurityRoute("plan");
+    assert.equal(result.available, true);
+    assert.deepEqual(result.engine, plan);
+    assert.equal(Object.hasOwn(result, "marks"), false, "the watcher never reconciles done-marks");
+    assert.equal(context.reads.at(-1).routeId, "plan");
+    // An engine failure keeps the last good body and never rejects.
+    failing = true;
+    const down = await context.controlPlane.readSecurityRoute("plan");
+    assert.equal(down.available, false);
+    assert.equal(down.reason, "UNREACHABLE");
+    assert.deepEqual(down.engine, plan);
+    assert.equal(typeof down.lastGoodAt, "string");
+    // Only routes and parameters the route table allows.
+    await assert.rejects(context.controlPlane.readSecurityRoute("nope"), { code: "ROUTE_NOT_ALLOWED" });
+    await assert.rejects(context.controlPlane.readSecurityRoute("plan", { x: "1" }), (error) => error instanceof SecurityError);
+    // A disabled connection is not configured.
+    await request(context.port, `/api/v2/infrastructure/services/${engine.id}`, { method: "PUT", ...authentication, body: { enabled: false } });
+    assert.equal((await context.controlPlane.readSecurityRoute("plan")).reason, "NOT_CONFIGURED");
+  } finally {
+    await stop(context);
+  }
+});
+
+test("plan responses say whether security alerts are off", async () => {
+  let off = true;
+  const context = await start({ read: () => ({ computedAt: 1, stale: false, items: [] }) });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    // No watcher: alerts are off.
+    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: true });
+    context.controlPlane.setSecurityAlertsStatus(() => ({ off }));
+    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: true });
+    off = false;
+    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: false });
+    // Only the plan carries it.
+    assert.equal(Object.hasOwn((await get(context, authentication, "/api/v2/security/holds")).json, "alerts"), false);
+    // A broken status reads as off, never as on.
+    context.controlPlane.setSecurityAlertsStatus(() => { throw new Error("broken"); });
+    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: true });
+  } finally {
+    await stop(context);
+  }
 });

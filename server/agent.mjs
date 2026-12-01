@@ -90,6 +90,9 @@ const MAX_QUESTION_CHARS = 1_000;
 const MAX_HISTORY_TURNS = 6;
 const BACKGROUND_JOBS_PER_HOUR = 40;
 const NOTIFICATIONS_PER_HOUR = 20;
+// Security alerts (new or escalated fix-now items, engine silence) have their
+// own budget, so neither kind of push crowds out the other.
+const SECURITY_NOTIFICATIONS_PER_HOUR = 6;
 const RULE_ACTIONS_PER_DAY = 10;
 const DIGEST_GRACE_MS = 2 * 60 * 60_000;
 const TICK_MS = 60_000;
@@ -425,6 +428,7 @@ export async function createAgent(options) {
   const backgroundRate = new RateWindow(BACKGROUND_JOBS_PER_HOUR, 3_600_000);
   const questionRate = new RateWindow(AGENT_LIMITS.questionsPerHour.default, 3_600_000);
   const notifyRate = new RateWindow(NOTIFICATIONS_PER_HOUR, 3_600_000);
+  const securityNotifyRate = new RateWindow(SECURITY_NOTIFICATIONS_PER_HOUR, 3_600_000);
   const recentPushes = new Map();
   const status = { lastModel: null, lastNotify: null, lastJobAt: null };
 
@@ -561,6 +565,50 @@ export async function createAgent(options) {
       status.lastNotify = { at: new Date(now).toISOString(), ok: false, code };
       log(`Agent notification failed (${code}).`);
       if (force) throw error;
+      return { sent: false, reason: code };
+    }
+  }
+
+  // A security watcher push: the same Home Assistant target as notify(), on
+  // its own budget of SECURITY_NOTIFICATIONS_PER_HOUR. It never forces and
+  // never touches the agent's budget. Each push gets its own tag, so one
+  // alert does not replace another on the phone. Never throws.
+  async function notifySecurity(title, message) {
+    const target = config().notify;
+    if (!target) return { sent: false, reason: "not-configured" };
+    const now = clock();
+    if (!securityNotifyRate.take(now)) return { sent: false, reason: "rate-limited" };
+    const safeTitle = plainText(title, 120);
+    const safeMessage = plainText(message, MAX_PUSH_CHARS);
+    const data = {
+      tag: `helmsman-security-${createHash("sha256").update(`${safeTitle}\n${safeMessage}`).digest("hex").slice(0, 12)}`,
+      group: "helmsman-security"
+    };
+    if (target.helmsmanUrl) {
+      data.url = target.helmsmanUrl;
+      data.clickAction = target.helmsmanUrl;
+    }
+    try {
+      const response = await sendTo(target, {
+        kind: "notify",
+        method: "POST",
+        path: `/api/services/notify/${target.service}`,
+        body: { title: safeTitle, message: safeMessage, data },
+        timeoutMs: 10_000,
+        maxResponseBytes: 64 * 1024,
+        label: "Home Assistant"
+      });
+      if (response.status !== 200) {
+        const code = response.status === 401 || response.status === 403
+          ? "NOTIFY_AUTH_REJECTED"
+          : response.status === 400 || response.status === 404 ? "NOTIFY_SERVICE_NOT_FOUND" : "NOTIFY_FAILED";
+        log(`Security notification failed (${code}).`);
+        return { sent: false, reason: code };
+      }
+      return { sent: true };
+    } catch (error) {
+      const code = typeof error?.code === "string" && /^[A-Z_]{1,64}$/u.test(error.code) ? error.code : "NOTIFY_FAILED";
+      log(`Security notification failed (${code}).`);
       return { sent: false, reason: code };
     }
   }
@@ -2956,6 +3004,10 @@ export async function createAgent(options) {
     onSnapshot,
     askSelfTest,
     conversationsKept: () => conversationsPolicy().keep,
+    notifySecurity,
+    // For the security watcher: whether a Home Assistant target is set up,
+    // and the owner's time zone for "not reporting since" times.
+    securityAlerts: () => ({ configured: Boolean(config().notify), timeZone: config().settings.timeZone }),
     start() {
       if (started) return;
       started = true;

@@ -1214,6 +1214,9 @@ export async function createControlPlane(options) {
     && typeof options.acknowledgements.remove === "function"
       ? options.acknowledgements
       : null;
+  // The security watcher's status, set by the broker once the watcher
+  // exists. Without one, alerts are off.
+  let securityAlertsStatus = typeof options.securityAlertsStatus === "function" ? options.securityAlertsStatus : null;
   const securityMarkStore = options.securityMarks
     && typeof options.securityMarks.add === "function"
     && typeof options.securityMarks.remove === "function"
@@ -4347,7 +4350,9 @@ export async function createControlPlane(options) {
       if (error instanceof SecurityError) fail(error.status, error.code, error.message);
       throw error;
     }
-    const respond = (result) => sendJson(response, 200, authorized.routeId === "plan" ? withSecurityMarks(result) : result);
+    const respond = (result) => sendJson(response, 200, authorized.routeId === "plan"
+      ? { ...withSecurityMarks(result), alerts: securityAlertsView() }
+      : result);
     const { state, service } = securityConnection();
     if (!service || service.enabled === false) {
       respond(unavailableSecurity("NOT_CONFIGURED"));
@@ -4411,6 +4416,28 @@ export async function createControlPlane(options) {
         throw error;
       }
     }, { pinned });
+  }
+
+  // A server-side engine read for Helmsman's own use (the security watcher):
+  // the same route table, connection and last-good cache as the browser
+  // routes, with no session and no done-mark reconciliation. Engine failures
+  // resolve as `available: false`; only a route the table refuses rejects.
+  async function readSecurityRoute(routeId, parameters = {}) {
+    const authorized = authorizeSecurityRoute(routeId, "GET", parameters);
+    const { state, service } = securityConnection();
+    if (!service || service.enabled === false) return unavailableSecurity("NOT_CONFIGURED");
+    if (!executeSecurityRead) return unavailableSecurity("ENGINE_ERROR");
+    return loadSecurityRoute(state, service, authorized, parameters);
+  }
+
+  // `alerts.off` beside the plan: true unless the watcher says alerts are on.
+  function securityAlertsView() {
+    if (!securityAlertsStatus) return { off: true };
+    try {
+      return { off: securityAlertsStatus()?.off !== false };
+    } catch {
+      return { off: true };
+    }
   }
 
   // The owner's done-marks, reconciled against this plan response and added
@@ -6082,6 +6109,8 @@ export async function createControlPlane(options) {
     useInfrastructureServiceCredentials,
     setMonitor(value) { monitor = value; },
     setAgent(value) { agent = value; },
+    setSecurityAlertsStatus(value) { securityAlertsStatus = typeof value === "function" ? value : null; },
+    readSecurityRoute,
     // Runs a control action with the same checks as the browser routes. Used
     // by the agent for owner-approved proposals and owner-written rules.
     performAction(kind, body) {
