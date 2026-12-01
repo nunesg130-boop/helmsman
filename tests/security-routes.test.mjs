@@ -80,7 +80,8 @@ test("only the fixed GET routes are allowed", () => {
   }
   // Routes without parameters accept none, so nothing can be appended upstream.
   rejectsWithCode(() => authorizeSecurityRoute("plan", "GET", { page: 2 }), "INVALID_PARAMETERS");
-  rejectsWithCode(() => authorizeSecurityRoute("issues", "GET", { pageSize: 200 }), "INVALID_PARAMETERS");
+  rejectsWithCode(() => authorizeSecurityRoute("holds", "GET", { pageSize: 50 }), "INVALID_PARAMETERS");
+  rejectsWithCode(() => authorizeSecurityRoute("posture", "GET", { page: 1 }), "INVALID_PARAMETERS");
   rejectsWithCode(() => authorizeSecurityRoute("plan", "GET", []), "INVALID_PARAMETERS");
   rejectsWithCode(() => authorizeSecurityRoute("plan", "GET", "a=b"), "INVALID_PARAMETERS");
 });
@@ -107,10 +108,37 @@ test("asset keys are URI-encoded and bounded", () => {
     "/api/v1/assets/docker%2Fhost%20a%3Fx%3D1%23y"
   );
   assert.equal(authorizeSecurityRoute("asset", "GET", { key: "k".repeat(200) }).path.length, "/api/v1/assets/".length + 200);
-  for (const key of [undefined, null, "", 7, "k".repeat(201), ".", "..", "bad\u0000key", "bad\nkey"]) {
+  for (const key of [undefined, null, "", 7, "k".repeat(201), ".", "..", "bad\u0000key", "bad\nkey", "\uD800", "a\uDC00b"]) {
     rejectsWithCode(() => authorizeSecurityRoute("asset", "GET", { key }), "INVALID_PARAMETERS");
   }
   rejectsWithCode(() => authorizeSecurityRoute("asset", "GET", { key: "a", id: PLAN_ITEM_ID }), "INVALID_PARAMETERS");
+});
+
+test("list routes and plan item detail accept bounded paging only", () => {
+  for (const [routeId, path] of [
+    ["assets", "/api/v1/assets"],
+    ["issues", "/api/v1/issues"],
+    ["unknowns", "/api/v1/unknowns"]
+  ]) {
+    assert.deepEqual(authorizeSecurityRoute(routeId, "GET", { page: 2, pageSize: 200 }), { routeId, path: `${path}?page=2&pageSize=200` });
+    assert.equal(authorizeSecurityRoute(routeId, "GET", { pageSize: "1" }).path, `${path}?pageSize=1`);
+    assert.equal(authorizeSecurityRoute(routeId, "GET", { page: undefined }).path, path);
+    for (const parameters of [
+      { page: 0 }, { page: -1 }, { page: 1.5 }, { page: "2&x=1" }, { page: 1_000_001 },
+      { pageSize: 0 }, { pageSize: 201 }, { pageSize: "ten" },
+      { limit: 10 }, { offset: 0 }, { key: "a" }
+    ]) {
+      rejectsWithCode(() => authorizeSecurityRoute(routeId, "GET", parameters), "INVALID_PARAMETERS");
+    }
+  }
+  assert.deepEqual(
+    authorizeSecurityRoute("planItem", "GET", { id: PLAN_ITEM_ID, page: 3, pageSize: 25 }),
+    { routeId: "planItem", path: `/api/v1/plan/${PLAN_ITEM_ID}?page=3&pageSize=25` }
+  );
+  rejectsWithCode(() => authorizeSecurityRoute("planItem", "GET", { id: PLAN_ITEM_ID, pageSize: 500 }), "INVALID_PARAMETERS");
+  rejectsWithCode(() => authorizeSecurityRoute("planItem", "GET", { page: 1 }), "INVALID_PARAMETERS");
+  rejectsWithCode(() => authorizeSecurityRoute("asset", "GET", { key: "a", page: 1 }), "INVALID_PARAMETERS");
+  rejectsWithCode(() => authorizeSecurityRoute("vulnerabilities", "GET", { page: 1 }), "INVALID_PARAMETERS");
 });
 
 test("vulnerability queries accept only known keys and a bounded limit", () => {
@@ -153,6 +181,7 @@ test("vulnerability queries accept only known keys and a bounded limit", () => {
     { kev: "yes" },
     { asset: "k".repeat(201) },
     { asset: "a\u0000" },
+    { asset: "\uD800" },
     { urgent: "true" },
     { possiblyUrgent: "true" },
     { page: 1 },

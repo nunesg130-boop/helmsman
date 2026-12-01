@@ -205,7 +205,8 @@ export function readBoundedBody(response, maximum) {
     const rawLength = response.headers["content-length"];
     if (rawLength !== undefined
       && (!/^\d+$/u.test(String(rawLength)) || Number(rawLength) > maximum)) {
-      discardResponse(response);
+      // Nothing of it will be used: close it now rather than drain it.
+      response.destroy();
       fail("too-large");
       return;
     }

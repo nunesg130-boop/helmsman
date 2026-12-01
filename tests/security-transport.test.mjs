@@ -50,6 +50,13 @@ function json(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+// The engine side sees its connection closed promptly, not drained until the timeout.
+async function waitForClose(done) {
+  const deadline = Date.now() + 1_500;
+  while (done.at === null && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.notEqual(done.at, null, "the upstream connection should be closed promptly");
+}
+
 function options(resolution, overrides = {}) {
   return {
     target: resolution.target.url,
@@ -98,10 +105,11 @@ test("a wrong pin gives TLS_PIN_MISMATCH and the token is never sent", async (t)
   );
   assert.equal(fixture.requests.length, 0);
 
+  // A missing or malformed pin is a configuration gap, not a sign of interception.
   for (const fingerprint of [undefined, null, "", "abc", "z".repeat(64)]) {
     await assert.rejects(
       performSecurityUpstreamRequest(options(fixture.resolution, { fingerprint })),
-      (error) => error?.code === "TLS_PIN_MISMATCH"
+      (error) => error?.code === "PIN_NOT_CONFIGURED"
     );
   }
   assert.equal(fixture.requests.length, 0);
@@ -233,6 +241,42 @@ test("engine failures, redirects, bad content and unreachable targets map to fix
     performSecurityUpstreamRequest(options(stalled.resolution, { signal: controller.signal })),
     (error) => error?.code === "UNREACHABLE"
   );
+});
+
+test("error and oversized responses are torn down instead of drained", async (t) => {
+  const closed = [];
+  const endless = (status, headers = {}) => fixtureServer((_request, response) => {
+    const done = { at: null };
+    closed.push(done);
+    response.on("close", () => { done.at = Date.now(); });
+    response.writeHead(status, { "content-type": "application/json", ...headers });
+    const chunk = "z".repeat(16 * 1024);
+    const timer = setInterval(() => {
+      if (response.destroyed || response.writableEnded) clearInterval(timer);
+      else response.write(chunk);
+    }, 5);
+    response.on("close", () => clearInterval(timer));
+  });
+
+  const failing = await endless(500);
+  t.after(failing.close);
+  let started = Date.now();
+  await assert.rejects(
+    performSecurityUpstreamRequest(options(failing.resolution)),
+    (error) => error?.code === "UPSTREAM_ERROR" && error.upstreamStatus === 500
+  );
+  assert.ok(Date.now() - started < 2_000, "a 500 must not wait for its endless body");
+  await waitForClose(closed[0]);
+
+  const declared = await endless(200, { "content-length": String(50 * 1024 * 1024) });
+  t.after(declared.close);
+  started = Date.now();
+  await assert.rejects(
+    performSecurityUpstreamRequest(options(declared.resolution)),
+    (error) => error?.code === "TOO_LARGE"
+  );
+  assert.ok(Date.now() - started < 2_000, "a declared oversized body must not be drained");
+  await waitForClose(closed[1]);
 });
 
 test("routes and targets are validated before any connection is made", async (t) => {

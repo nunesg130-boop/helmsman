@@ -27,7 +27,9 @@ export const SECURITY_RESPONSE_LIMITS = Object.freeze({
   maximumBodyBytes: 1024 * 1024,
   maximumAssetKeyLength: 200,
   maximumVulnerabilityLimit: 200,
-  maximumVulnerabilityOffset: 1_000_000
+  maximumVulnerabilityOffset: 1_000_000,
+  maximumPage: 1_000_000,
+  maximumPageSize: 200
 });
 
 export class SecurityError extends Error {
@@ -97,6 +99,7 @@ function boundedText(value, label) {
   if (typeof value !== "string"
     || value.length < 1
     || value.length > SECURITY_RESPONSE_LIMITS.maximumAssetKeyLength
+    || !value.isWellFormed()
     || CONTROL_CHARACTERS.test(value)) {
     invalidParameters(`Enter a valid ${label} of at most ${SECURITY_RESPONSE_LIMITS.maximumAssetKeyLength} characters.`);
   }
@@ -135,6 +138,22 @@ function vulnerabilityQuery(parameters) {
   return text ? `/api/v1/vulnerabilities?${text}` : "/api/v1/vulnerabilities";
 }
 
+// Engine paging for list routes: page from 1, pageSize from 1 to 200.
+const PAGED_ROUTES = new Set(["assets", "issues", "unknowns", "planItem"]);
+const PAGING_KEYS = Object.freeze(["page", "pageSize"]);
+
+function withPaging(path, parameters) {
+  const query = new URLSearchParams();
+  if (parameters.page !== undefined && parameters.page !== null) {
+    query.set("page", String(boundedInteger(parameters.page, 1, SECURITY_RESPONSE_LIMITS.maximumPage, "page")));
+  }
+  if (parameters.pageSize !== undefined && parameters.pageSize !== null) {
+    query.set("pageSize", String(boundedInteger(parameters.pageSize, 1, SECURITY_RESPONSE_LIMITS.maximumPageSize, "page size")));
+  }
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
+}
+
 /**
  * Authorises one engine read. Returns `{ routeId, path }`, where `path` is
  * the exact upstream path and query, or throws a SecurityError whose code is
@@ -148,11 +167,11 @@ export function authorizeSecurityRoute(routeId, method = "GET", parameters = {})
   const record = parameterRecord(parameters);
 
   if (routeId === "planItem") {
-    onlyKeys(record, ["id"]);
+    onlyKeys(record, ["id", ...PAGING_KEYS]);
     if (typeof record.id !== "string" || !PLAN_ITEM_ID.test(record.id)) {
       invalidParameters("A plan item id is 16 lower-case hexadecimal characters.");
     }
-    return { routeId, path: `/api/v1/plan/${record.id}` };
+    return { routeId, path: withPaging(`/api/v1/plan/${record.id}`, record) };
   }
   if (routeId === "asset") {
     onlyKeys(record, ["key"]);
@@ -163,6 +182,10 @@ export function authorizeSecurityRoute(routeId, method = "GET", parameters = {})
   }
   if (routeId === "vulnerabilities") {
     return { routeId, path: vulnerabilityQuery(record) };
+  }
+  if (PAGED_ROUTES.has(routeId)) {
+    onlyKeys(record, PAGING_KEYS);
+    return { routeId, path: withPaging(FIXED_PATHS[routeId], record) };
   }
   onlyKeys(record, []);
   return { routeId, path: FIXED_PATHS[routeId] };

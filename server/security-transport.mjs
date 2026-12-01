@@ -4,7 +4,6 @@ import { anySignal } from "./abort-signals.mjs";
 import {
   SHA256_FINGERPRINT,
   appendTargetPath,
-  discardResponse,
   guardVerifiedSocket,
   htmlResponse,
   openPinnedSocket,
@@ -30,7 +29,7 @@ const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/u;
 const MAXIMUM_TOKEN_BYTES = 4096;
 
 function transportFailure(code, message, upstreamStatus) {
-  const status = code === "INVALID_TARGET" ? 500 : 502;
+  const status = code === "INVALID_TARGET" || code === "PIN_NOT_CONFIGURED" ? 500 : 502;
   const error = new SecurityError(status, code, message);
   if (upstreamStatus !== undefined) error.upstreamStatus = upstreamStatus;
   return error;
@@ -101,7 +100,7 @@ function bearerHeader(credentials) {
  * TLS_PIN_MISMATCH, UNAUTHORIZED, UPSTREAM_ERROR or TOO_LARGE; HTTP failures
  * also carry `upstreamStatus`. Configuration that can never work fails before
  * any connection with ROUTE_NOT_ALLOWED, METHOD_NOT_ALLOWED,
- * INVALID_PARAMETERS or INVALID_TARGET.
+ * INVALID_PARAMETERS, INVALID_TARGET or PIN_NOT_CONFIGURED.
  *
  * Only the named options are read: there is no way to pass headers, cookies
  * or a method through from the browser's request.
@@ -120,7 +119,7 @@ export async function performSecurityUpstreamRequest({
   const { target: resolved, pinned } = resolvedTarget(target, targetResolution);
   const pin = normalizedFingerprint(fingerprint);
   if (!pin) {
-    throw transportFailure("TLS_PIN_MISMATCH", "The security engine needs a SHA-256 certificate fingerprint to pin.");
+    throw transportFailure("PIN_NOT_CONFIGURED", "The security engine needs a SHA-256 certificate fingerprint to pin.");
   }
   const timeout = AbortSignal.timeout(TIMEOUT_MS);
   const requestSignal = signal ? anySignal([timeout, signal]) : timeout;
@@ -169,7 +168,8 @@ export async function performSecurityUpstreamRequest({
     const upstream = https.request(requestOptions, (response) => {
       const status = Number(response.statusCode || 502);
       if (status < 200 || status >= 300) {
-        discardResponse(response);
+        // The body is never read: close the connection instead of draining it.
+        response.destroy();
         if (status === 401 || status === 403) {
           finishReject(transportFailure("UNAUTHORIZED", "The security engine refused the API token.", status));
         } else if (status === 413 || status === 507) {
@@ -183,7 +183,7 @@ export async function performSecurityUpstreamRequest({
       }
       const contentEncoding = String(response.headers["content-encoding"] || "").trim().toLowerCase();
       if (contentEncoding && contentEncoding !== "identity") {
-        discardResponse(response);
+        response.destroy();
         finishReject(transportFailure("UPSTREAM_ERROR", "The security engine returned a compressed response."));
         return;
       }
