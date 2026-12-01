@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -11,6 +11,22 @@ import {
   createSecurityAlertStore,
   createSecurityWatcher
 } from "../server/security-watch.mjs";
+
+// File helpers that work through one open handle, so a test never checks a
+// path and then uses it again by name (CodeQL js/file-system-race).
+async function fileMode(file) {
+  const handle = await open(file, "r");
+  try { return (await handle.stat()).mode; } finally { await handle.close(); }
+}
+async function readText(file) {
+  const handle = await open(file, "r");
+  try { return await handle.readFile("utf8"); } finally { await handle.close(); }
+}
+async function writeText(file, text, mode = 0o600) {
+  const handle = await open(file, "w", mode);
+  try { await handle.writeFile(text); } finally { await handle.close(); }
+}
+
 
 const START = Date.parse("2026-11-30T14:02:00.000Z");
 const MINUTE = 60_000;
@@ -386,8 +402,8 @@ test("alert state survives a restart and old records are pruned", async () => {
     await watcher.tick();
     assert.equal(pushes.length, 1);
     const file = path.join(dataDir, "security-alerts.json");
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
-    const saved = JSON.parse(await readFile(file, "utf8"));
+    assert.equal((await fileMode(file)) & 0o777, 0o600);
+    const saved = JSON.parse(await readText(file));
     assert.equal(saved.baselined, true);
     assert.deepEqual(Object.keys(saved.items).sort(), [ID_A, ID_B]);
 
@@ -401,12 +417,11 @@ test("alert state survives a restart and old records are pruned", async () => {
     current = plan([item(ID_A)]);
     now += SECURITY_ALERT_LIMITS.pruneAfterMs + MINUTE;
     await watcher.tick();
-    const pruned = JSON.parse(await readFile(file, "utf8"));
+    const pruned = JSON.parse(await readText(file));
     assert.deepEqual(Object.keys(pruned.items), [ID_A]);
 
     // A damaged file starts again with a silent baseline.
-    const { writeFile } = await import("node:fs/promises");
-    await writeFile(file, "{not json", { mode: 0o600 });
+    await writeText(file, "{not json");
     watcher = await make();
     current = plan([item(ID_A), item(ID_C)]);
     now += 5 * MINUTE;

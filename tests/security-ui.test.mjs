@@ -329,7 +329,7 @@ test("in depth sections render, holds are read-only with the admin note", () => 
   assert.match(holdsHtml, /public on purpose/u);
   assert.doesNotMatch(holdsHtml, /<button[^>]*data-security-action="(?:edit|delete)/u);
   const routes = renderSecurityInDepth(view, "routes");
-  assert.match(routes, /jf\.example\.com/u);
+  assert.ok(routes.includes("jf.example.com"));
   assert.match(routes, /jellyfin/u);
   const images = renderSecurityInDepth(view, "images");
   assert.match(images, /sonarr/u);

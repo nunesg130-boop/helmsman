@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,6 +12,22 @@ import {
   SECURITY_MARK_MESSAGES,
   createSecurityMarkStore
 } from "../server/security-marks.mjs";
+
+// File helpers that work through one open handle, so a test never checks a
+// path and then uses it again by name (CodeQL js/file-system-race).
+async function fileMode(file) {
+  const handle = await open(file, "r");
+  try { return (await handle.stat()).mode; } finally { await handle.close(); }
+}
+async function readText(file) {
+  const handle = await open(file, "r");
+  try { return await handle.readFile("utf8"); } finally { await handle.close(); }
+}
+async function writeText(file, text, mode = 0o600) {
+  const handle = await open(file, "w", mode);
+  try { await handle.writeFile(text); } finally { await handle.close(); }
+}
+
 
 const START = Date.parse("2026-11-30T10:00:00.000Z");
 const HOUR = 60 * 60 * 1_000;
@@ -393,7 +409,7 @@ test("the file is written atomically and reloaded", async () => {
     await store.add(ID, EVIDENCE, { kind: "image-pull", digest: "sha256:old" });
     await store.add(OTHER_ID, null);
     const file = path.join(dataDir, "security-marks.json");
-    const saved = JSON.parse(await readFile(file, "utf8"));
+    const saved = JSON.parse(await readText(file));
     assert.equal(saved.version, 1);
     assert.deepEqual(saved.marks.find((mark) => mark.itemId === ID), {
       itemId: ID,
@@ -403,7 +419,7 @@ test("the file is written atomically and reloaded", async () => {
       digest: "sha256:old",
       state: "waiting"
     });
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    assert.equal((await fileMode(file)) & 0o777, 0o600);
     assert.deepEqual((await readdir(dataDir)).filter((name) => name.endsWith(".tmp")), []);
     assert.ok(guarded.length >= 3);
 
@@ -418,11 +434,11 @@ test("the file is written atomically and reloaded", async () => {
     assert.equal(offline.get(OTHER_ID).state, "waiting");
 
     // Corrupt or hostile files load as empty rather than failing.
-    await writeFile(file, "{ not json");
+    await writeText(file, "{ not json");
     assert.equal((await createSecurityMarkStore({ dataDir })).size(), 0);
-    await writeFile(file, JSON.stringify({ version: 1, marks: [{ itemId: "../x", markedAt: "2026-11-30T10:00:00.000Z", evidenceAt: 1, kind: null, digest: null, state: "waiting" }] }));
+    await writeText(file, JSON.stringify({ version: 1, marks: [{ itemId: "../x", markedAt: "2026-11-30T10:00:00.000Z", evidenceAt: 1, kind: null, digest: null, state: "waiting" }] }));
     assert.equal((await createSecurityMarkStore({ dataDir })).size(), 0);
-    await writeFile(file, JSON.stringify({ version: 2, marks: [] }));
+    await writeText(file, JSON.stringify({ version: 2, marks: [] }));
     assert.equal((await createSecurityMarkStore({ dataDir })).size(), 0);
   } finally {
     await rm(dataDir, { recursive: true, force: true });
