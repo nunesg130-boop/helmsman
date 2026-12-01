@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { probeSecurity } from "../server/security-probes.mjs";
+import { SECURITY_PLAN_TTL_MS, createSecurityPlanCache, probeSecurity } from "../server/security-probes.mjs";
 import { SecurityError } from "../server/security.mjs";
 
 const HEALTHY = Object.freeze({ ok: true, version: "0.4.2", lastCycleAt: 1_764_550_000, reason: "" });
@@ -114,4 +114,78 @@ test("the probe reports a rejected token and an unreadable plan without guessing
   }).request);
   assert.doesNotMatch(noisy.detail, /[\u0000-\u001f]/u);
   assert.ok(noisy.detail.length <= 240);
+});
+
+test("the plan is read again only for a new engine cycle or after five minutes", async () => {
+  let clock = 1_000_000;
+  const now = () => clock;
+  let cycle = 1_764_550_000;
+  let stale = false;
+  const fake = engine({
+    health: () => ({ ...HEALTHY, lastCycleAt: cycle }),
+    plan: () => ({ ...FRESH_PLAN, stale })
+  });
+  const planCalls = () => fake.calls.filter(({ routeId }) => routeId === "plan").length;
+  const planCache = createSecurityPlanCache();
+
+  const first = await probeSecurity(fake.request, { now, planCache });
+  assert.equal(first.status, "healthy");
+  clock += 30_000;
+  stale = true; // Not seen yet: the engine has not run a new cycle.
+  const second = await probeSecurity(fake.request, { now, planCache });
+  assert.equal(second.status, "healthy");
+  assert.equal(planCalls(), 1, "same lastCycleAt inside the TTL reuses the verdict");
+  assert.equal(fake.calls.filter(({ routeId }) => routeId === "health").length, 2, "health is read every probe");
+
+  cycle += 900;
+  const third = await probeSecurity(fake.request, { now, planCache });
+  assert.equal(planCalls(), 2, "a new engine cycle reads the plan again");
+  assert.equal(third.status, "degraded");
+
+  stale = false;
+  clock += SECURITY_PLAN_TTL_MS - 1;
+  await probeSecurity(fake.request, { now, planCache });
+  assert.equal(planCalls(), 2);
+  clock += 1;
+  const expired = await probeSecurity(fake.request, { now, planCache });
+  assert.equal(planCalls(), 3, "the TTL expiring reads the plan again");
+  assert.equal(expired.status, "healthy");
+
+  // A cached "did not say" verdict stays degraded; it is never upgraded.
+  const silent = engine({ health: HEALTHY, plan: { items: [] } });
+  const silentCache = createSecurityPlanCache();
+  await probeSecurity(silent.request, { now, planCache: silentCache });
+  const reused = await probeSecurity(silent.request, { now, planCache: silentCache });
+  assert.equal(silent.calls.filter(({ routeId }) => routeId === "plan").length, 1);
+  assert.equal(reused.status, "degraded");
+
+  // No cache (drafts, connection tests): the plan is read every time.
+  const uncached = engine({ health: HEALTHY, plan: FRESH_PLAN });
+  await probeSecurity(uncached.request, { now });
+  await probeSecurity(uncached.request, { now });
+  assert.equal(uncached.calls.filter(({ routeId }) => routeId === "plan").length, 2);
+});
+
+test("an oversized plan, a refused address and a busy broker each say what happened", async () => {
+  const oversized = await probeSecurity(engine({
+    health: HEALTHY,
+    plan: new SecurityError(502, "TOO_LARGE", "The security engine response exceeded its safety limit.")
+  }).request);
+  assert.equal(oversized.status, "degraded");
+  assert.match(oversized.detail, /fix plan is larger than Helmsman reads/u);
+  assert.equal(oversized.checks.find(({ id }) => id === "plan").code, "TOO_LARGE");
+
+  const refused = await probeSecurity(engine({
+    health: Object.assign(new Error("outside policy"), { code: "TARGET_NOT_ALLOWED" }),
+    plan: FRESH_PLAN
+  }).request);
+  assert.equal(refused.status, "failed");
+  assert.equal(refused.detail, "Helmsman's network policy doesn't allow this engine address.");
+
+  const busy = await probeSecurity(engine({
+    health: Object.assign(new Error("busy"), { code: "BROKER_BUSY" }),
+    plan: FRESH_PLAN
+  }).request);
+  assert.equal(busy.status, "failed");
+  assert.equal(busy.detail, "Helmsman is busy; will retry.");
 });

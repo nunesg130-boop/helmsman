@@ -25,7 +25,7 @@ import { normalizeLokiQueryResult, authorizeLokiRoute } from "./loki.mjs";
 import { probeLoki } from "./loki-probes.mjs";
 import { performLokiUpstreamRequest } from "./loki-transport.mjs";
 import { authorizeSecurityRoute } from "./security.mjs";
-import { probeSecurity } from "./security-probes.mjs";
+import { createSecurityPlanCache, probeSecurity } from "./security-probes.mjs";
 import { performSecurityUpstreamRequest } from "./security-transport.mjs";
 import { createMediaArtworkCache, MEDIA_ARTWORK_LIMITS } from "./media-artwork.mjs";
 import { createSeerrRequestMetadataEnricher } from "./seerr-request-metadata.mjs";
@@ -2827,6 +2827,16 @@ export async function createBroker(options = {}) {
     }
   }
 
+  // The monitor's plan-read memory for the one saved engine connection. It
+  // is bound to the connection's revision, so a changed URL, pin or token
+  // starts fresh. Drafts and connection tests never use it.
+  let securityPlanCache = null;
+  function securityPlanCacheFor(serviceId, targetRevision) {
+    const key = `${serviceId}:${targetRevision}`;
+    if (securityPlanCache?.key !== key) securityPlanCache = { key, cache: createSecurityPlanCache() };
+    return securityPlanCache.cache;
+  }
+
   async function runSecurityProbe({
     target,
     targetResolution,
@@ -2834,10 +2844,11 @@ export async function createBroker(options = {}) {
     certificateFingerprint,
     credentials,
     approvedHostCidrs,
-    signal
+    signal,
+    planCache
   }) {
     const context = { target, targetResolution, targetRevision, certificateFingerprint, credentials, approvedHostCidrs, signal };
-    return probeSecurity((routeId, parameters = {}) => requestSecurity(context, routeId, parameters));
+    return probeSecurity((routeId, parameters = {}) => requestSecurity(context, routeId, parameters), { planCache });
   }
 
   async function executeSecurityRead(input) {
@@ -3626,7 +3637,8 @@ export async function createBroker(options = {}) {
             certificateFingerprint: service.certificateFingerprint,
             credentials,
             approvedHostCidrs: service.approvedHostCidrs || [],
-            signal: context.signal
+            signal: context.signal,
+            planCache: securityPlanCacheFor(service.id, service.targetRevision)
           })
         : service.type === "loki"
         ? runLokiProbe({

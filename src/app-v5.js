@@ -3900,7 +3900,9 @@ function normalizedSecurityConfiguration() {
   const source = Array.isArray(state.config?.infrastructureServices)
     ? state.config.infrastructureServices
     : [];
-  const raw = source.slice(0, 16).find((entry) => entry
+  // Search every listed service (the server caps the list well below this),
+  // so the engine is found even when it was added after many other services.
+  const raw = source.slice(0, 256).find((entry) => entry
     && typeof entry === "object"
     && !Array.isArray(entry)
     && entry.type === "security"
