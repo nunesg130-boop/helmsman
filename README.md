@@ -26,7 +26,7 @@ named [Helmsman](https://github.com/mkubaczyk/helmsman).
 - **Alerts:** a push notification (through your Home Assistant notify service) for a new or worse Fix now item, at most once per item per 7 days and with its own budget of 6 an hour, and one when the engine has been silent for 45 minutes, with one push on recovery. The first poll after setup records a baseline silently.
 - **Helmy** has a read-only `security_status` tool: it can give the posture, the counts and the top items with their ids, or one item's findings. It has no security actions, and the tool exists only while a security engine is connected.
 - **Setup:** add the engine under **Infrastructure → Connectors**. It needs an `https://` address, a pinned SHA-256 certificate fingerprint and the engine's read-only API token, which is stored encrypted and write-only. Every Security route is owner only.
-- **Demo:** `npm run demo` includes a stand-in engine with every tier, a waiting group and expiring holds; `npm run demo -- --stale-security` shows the stale banner.
+- **Demo:** `npm run demo` includes a stand-in engine with every tier, a waiting group and expiring holds; `npm run demo -- --stale-security` shows the stale banner, and `npm run demo -- --security-down` shows the outage banner over the last good data.
 
 ## v1.20.0
 

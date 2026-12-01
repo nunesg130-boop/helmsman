@@ -24,6 +24,9 @@ const FILE_VERSION = 1;
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_ITEMS = 1_000;
 const INTERVAL_MS = 300_000;
+// One check soon after start, so an outage or a new fix-now item is not left
+// waiting for the first full interval after a restart.
+const STARTUP_DELAY_MS = 30_000;
 const REPEAT_MS = 7 * 24 * 60 * 60 * 1_000;
 const DOWN_AFTER_MS = 45 * 60 * 1_000;
 const PRUNE_AFTER_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -33,6 +36,7 @@ const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/gu;
 
 export const SECURITY_ALERT_LIMITS = Object.freeze({
   intervalMs: INTERVAL_MS,
+  startupDelayMs: STARTUP_DELAY_MS,
   repeatMs: REPEAT_MS,
   downAfterMs: DOWN_AFTER_MS,
   pruneAfterMs: PRUNE_AFTER_MS
@@ -53,8 +57,10 @@ function isPlainObject(value) {
 const isTime = (value) => Number.isSafeInteger(value) && value >= 0;
 const optionalTime = (value) => value === null || isTime(value);
 
+// `lastGoodReadAt`: the last current (available, not stale) plan read, or
+// null when unknown (a file written before it was recorded).
 function emptyState() {
-  return { version: FILE_VERSION, baselined: false, alertsOff: false, items: {}, down: null };
+  return { version: FILE_VERSION, baselined: false, alertsOff: false, items: {}, down: null, lastGoodReadAt: null };
 }
 
 // A record per item id: `inTier1` is the baseline (tier 1 at the last good
@@ -76,7 +82,8 @@ function validDown(value) {
 function normalizeState(value) {
   if (!isPlainObject(value) || value.version !== FILE_VERSION
     || typeof value.baselined !== "boolean" || typeof value.alertsOff !== "boolean"
-    || !isPlainObject(value.items) || !validDown(value.down)) {
+    || !isPlainObject(value.items) || !validDown(value.down)
+    || (value.lastGoodReadAt !== undefined && !optionalTime(value.lastGoodReadAt))) {
     return emptyState();
   }
   const items = {};
@@ -90,7 +97,8 @@ function normalizeState(value) {
     baselined: value.baselined,
     alertsOff: value.alertsOff,
     items,
-    down: value.down ? { since: value.down.since, notified: value.down.notified } : null
+    down: value.down ? { since: value.down.since, notified: value.down.notified } : null,
+    lastGoodReadAt: value.lastGoodReadAt ?? null
   };
 }
 
@@ -212,6 +220,9 @@ function parseTime(value) {
  * createSecurityWatcher({ readPlan, notify, store, clock, intervalMs,
  *   alertsConfigured, timeZone, log, timers }) → { start(), stop(), tick(), status() }
  *
+ * start() polls every `intervalMs` and once STARTUP_DELAY_MS after starting;
+ * `timers` may supply setInterval, clearInterval, setTimeout, clearTimeout.
+ *
  * readPlan() resolves to the control plane's `{ available, reason, engine,
  * lastGoodAt }`; notify(title, message) to `{ sent, reason }`. A tick never
  * throws; ticks never overlap.
@@ -227,11 +238,17 @@ export function createSecurityWatcher(options = {}) {
   const alertsConfigured = typeof options.alertsConfigured === "function" ? options.alertsConfigured : null;
   const timeZone = typeof options.timeZone === "function" ? options.timeZone : () => "UTC";
   const log = typeof options.log === "function" ? options.log : () => {};
-  const timers = options.timers || { setInterval, clearInterval };
+  const timers = {
+    setInterval: options.timers?.setInterval || setInterval,
+    clearInterval: options.timers?.clearInterval || clearInterval,
+    setTimeout: options.timers?.setTimeout || setTimeout,
+    clearTimeout: options.timers?.clearTimeout || clearTimeout
+  };
 
   let state = null;
   let running = null;
   let handle = null;
+  let startupHandle = null;
   let started = false;
   let stopped = false;
   let writing = null;
@@ -289,7 +306,11 @@ export function createSecurityWatcher(options = {}) {
       }
     }
 
-    const baseline = !state.baselined;
+    // Every record gone and no current read for the prune window (or none
+    // recorded): the watcher has been blind, so what is in the plan now is
+    // not news. Baseline again, silently.
+    const blind = state.lastGoodReadAt === null || now - state.lastGoodReadAt >= PRUNE_AFTER_MS;
+    const baseline = !state.baselined || (Object.keys(state.items).length === 0 && blind);
     let sending = !baseline && !quiet;
     for (const [id, item] of tier1) {
       const record = state.items[id];
@@ -379,7 +400,17 @@ export function createSecurityWatcher(options = {}) {
         await watchItems(result.engine, now, known === null ? false : state.alertsOff);
       }
     }
-    prune(now);
+    // Only a current plan is evidence that an item has gone: while the engine
+    // is unavailable or stale, nothing is pruned, so a long outage cannot
+    // turn every old item into news when it ends.
+    if (result.available === true && isPlainObject(result.engine) && result.engine.stale !== true) {
+      prune(now);
+      // Hour precision is plenty against a 30-day window, and keeps an
+      // unchanged plan from rewriting the file on every poll.
+      if (state.lastGoodReadAt === null || now - state.lastGoodReadAt >= 3_600_000 || now < state.lastGoodReadAt) {
+        state.lastGoodReadAt = now;
+      }
+    }
     // Nothing is written once stop() has been called.
     if (!stopped && JSON.stringify(state) !== before) {
       writing = Promise.resolve().then(() => store.write(state)).catch((error) => {
@@ -411,6 +442,13 @@ export function createSecurityWatcher(options = {}) {
       started = true;
       handle = timers.setInterval(() => { void tick(); }, intervalMs);
       handle?.unref?.();
+      // tick() shares a check already running, so this never overlaps one
+      // from the interval.
+      startupHandle = timers.setTimeout(() => {
+        startupHandle = null;
+        void tick();
+      }, STARTUP_DELAY_MS);
+      startupHandle?.unref?.();
     },
     // Resolves once no write is in progress. A poll still waiting on the
     // engine is not waited for: it finishes in memory only.
@@ -418,7 +456,9 @@ export function createSecurityWatcher(options = {}) {
       started = false;
       stopped = true;
       if (handle) timers.clearInterval(handle);
+      if (startupHandle) timers.clearTimeout(startupHandle);
       handle = null;
+      startupHandle = null;
       await writing;
     }
   };

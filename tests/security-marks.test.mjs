@@ -622,6 +622,29 @@ test("marks API: CSRF required, current items only, merged into /plan as a copy"
   }
 });
 
+test("marks API: no mark is made against a last-good plan while the engine isn't reporting", async () => {
+  const engine = plan();
+  let reachable = true;
+  const context = await startWithOwner(() => {
+    if (!reachable) throw new SecurityError(502, "UNREACHABLE", "The security engine could not be reached.");
+    return engine;
+  });
+  try {
+    const { port, owner } = context;
+    // Prime the last-good cache with a successful plan read.
+    assert.equal((await request(port, "/api/v2/security/plan", owner)).json.available, true);
+    reachable = false;
+    const refused = await request(port, "/api/v2/security/marks", { method: "POST", ...owner, body: { itemId: ID, evidenceAt: EVIDENCE } });
+    assert.equal(refused.status, 409, JSON.stringify(refused.json));
+    assert.equal(refused.json.code, "SECURITY_PLAN_UNAVAILABLE");
+    assert.equal(context.marks.size(), 0, "nothing was marked");
+    reachable = true;
+    assert.equal((await request(port, "/api/v2/security/marks", { method: "POST", ...owner, body: { itemId: ID, evidenceAt: EVIDENCE } })).status, 201);
+  } finally {
+    await context.stop();
+  }
+});
+
 test("marks are null, not empty, when they cannot be reconciled; the failure is logged", async () => {
   const logged = [];
   const broken = {

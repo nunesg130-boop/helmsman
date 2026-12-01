@@ -3419,8 +3419,8 @@ async function infrastructureWorkspaceContract() {
       return jsonResponse({
         available: true,
         reason: null,
-        fetchedAt: Date.now(),
-        lastGoodAt: Date.now(),
+        fetchedAt: new Date().toISOString(),
+        lastGoodAt: new Date().toISOString(),
         engine: {
           computedAt: Date.now() - 120_000,
           stale: false,
@@ -3431,11 +3431,11 @@ async function infrastructureWorkspaceContract() {
           sinceLastWeek: { new: [], escalated: [], resolved: [] }
         },
         marks: {},
-        alerts: { off: true }
+        alerts: { off: true, reason: "NO_NOTIFY" }
       });
     }
     if (path === "/api/v2/security/holds") {
-      return jsonResponse({ available: true, reason: null, fetchedAt: Date.now(), lastGoodAt: Date.now(), engine: { items: [] } });
+      return jsonResponse({ available: true, reason: null, fetchedAt: new Date().toISOString(), lastGoodAt: new Date().toISOString(), engine: { items: [] } });
     }
     return jsonResponse({ code: "NOT_FOUND", message: "Unexpected test route." }, 404);
   }, "infrastructure-workspace");

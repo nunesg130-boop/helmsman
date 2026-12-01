@@ -864,8 +864,10 @@ export async function createAgent(options) {
       indexers: typeof readIndexers === "function" && prowlarrService()
         ? { status: indexerStatusText, ...(indexerTests && indexersPolicy().enabled ? { test: testIndexerByName } : {}) }
         : null,
-      // Read only. Offered only while a security engine is connected.
-      security: readSecurity && typeof readSecurity.plan === "function" && securityConnected()
+      // Read only. Offered whenever a security engine is configured and
+      // enabled, in any connection state: when the engine is down the tool
+      // says so, which is exactly when the owner asks.
+      security: readSecurity && typeof readSecurity.plan === "function" && securityConfigured()
         ? { plan: () => readSecurity.plan(), item: (id) => readSecurity.item(id) }
         : null
     };
@@ -1833,8 +1835,19 @@ export async function createAgent(options) {
     return (current?.services || []).find((service) => service?.id === "prowlarr" && service.connectionState === "connected") || null;
   }
 
-  function securityConnected(current = snapshot()) {
-    return (current?.infrastructure?.services || []).some((service) => service?.type === "security" && service.connectionState === "connected");
+  // A configured, enabled security service. readSecurity.configured() reads
+  // Helmsman's own settings; without it, any security service the monitor
+  // lists counts (the monitor lists only enabled services), whatever its
+  // connection state.
+  function securityConfigured(current = snapshot()) {
+    if (typeof readSecurity?.configured === "function") {
+      try {
+        return readSecurity.configured() === true;
+      } catch {
+        return false;
+      }
+    }
+    return (current?.infrastructure?.services || []).some((service) => service?.type === "security");
   }
 
   function looseName(value) {

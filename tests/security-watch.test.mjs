@@ -417,6 +417,69 @@ test("alert state survives a restart and old records are pruned", async () => {
   }
 });
 
+test("a 31-day outage keeps the alert records: recovery sends no flood", async () => {
+  const { watcher, context } = harness();
+  context.current = plan([item(ID_A), item(ID_B)]);
+  await watcher.tick();
+  assert.deepEqual(Object.keys(context.store.value.items).sort(), [ID_A, ID_B]);
+  // The engine stops answering for 31 days; the cache keeps serving the last
+  // good plan marked unavailable, then nothing at all.
+  context.current = { ...plan([item(ID_A), item(ID_B)]), available: false, reason: "UNREACHABLE" };
+  for (let day = 1; day <= 31; day += 1) {
+    context.now = START + day * DAY;
+    await watcher.tick();
+  }
+  assert.deepEqual(Object.keys(context.store.value.items).sort(), [ID_A, ID_B], "no pruning while the engine isn't reporting");
+  // Stale engine data is no evidence either.
+  context.current = plan([item(ID_A), item(ID_B)], { stale: true });
+  context.now += DAY;
+  await watcher.tick();
+  assert.deepEqual(Object.keys(context.store.value.items).sort(), [ID_A, ID_B], "no pruning on a stale plan");
+  const downPushes = context.pushes.filter(({ title }) => title !== "Security: fix now");
+  context.current = plan([item(ID_A), item(ID_B)]);
+  context.now += 5 * MINUTE;
+  await watcher.tick();
+  assert.deepEqual(context.pushes.filter(({ title }) => title === "Security: fix now"), [], "the same items are not news after recovery");
+  assert.equal(context.pushes.length, downPushes.length + 1, "only the one recovery push");
+});
+
+test("a baselined state with every record pruned while blind re-baselines silently", async () => {
+  // As an earlier version left it: records pruned during an outage, no
+  // record of the last good read.
+  const store = memoryStore({ version: 1, baselined: true, alertsOff: false, items: {}, down: null });
+  const pushes = [];
+  let now = START;
+  let current = plan([item(ID_A), item(ID_B), item(ID_C)]);
+  const watcher = createSecurityWatcher({
+    readPlan: async () => structuredClone(current),
+    notify: async (title, message) => { pushes.push({ title, message }); return { sent: true }; },
+    store,
+    clock: () => now,
+    timers: { setInterval: () => null, clearInterval: () => {}, setTimeout: () => null, clearTimeout: () => {} }
+  });
+  await watcher.tick();
+  assert.deepEqual(pushes, [], "silent re-baseline");
+  // After that, a really new tier-1 item does alert.
+  current = plan([item(ID_A), item(ID_B), item(ID_C), item("bbbbbbbbbbbbbbbb")]);
+  now += 5 * MINUTE;
+  await watcher.tick();
+  assert.equal(pushes.length, 1);
+});
+
+test("with good reads throughout, an empty record set still alerts on a new item", async () => {
+  const { watcher, context } = harness();
+  context.current = plan([]);
+  await watcher.tick();
+  for (let day = 1; day <= 31; day += 1) {
+    context.now = START + day * DAY;
+    await watcher.tick();
+  }
+  context.current = plan([item(ID_A)]);
+  context.now += 5 * MINUTE;
+  await watcher.tick();
+  assert.equal(context.pushes.length, 1, "a quiet month is not blindness: the new item is news");
+});
+
 test("start runs on a 5-minute unref'd interval and stop clears it", async () => {
   const calls = [];
   let unrefCalled = false;
@@ -434,6 +497,94 @@ test("start runs on a 5-minute unref'd interval and stop clears it", async () =>
   await watcher.stop();
   assert.deepEqual(calls, [["set", 300_000], ["clear"]]);
   assert.equal(unrefCalled, true);
+});
+
+// Fake timers: callbacks run only when the test advances the clock.
+function fakeTimers() {
+  const pending = [];
+  let now = 0;
+  let nextId = 1;
+  const add = (kind, callback, ms) => {
+    const timer = { id: nextId++, kind, callback, ms, at: now + ms, cleared: false, unrefed: false, unref() { timer.unrefed = true; return timer; } };
+    pending.push(timer);
+    return timer;
+  };
+  const clear = (timer) => { if (timer) timer.cleared = true; };
+  return {
+    pending,
+    timers: {
+      setTimeout: (callback, ms) => add("timeout", callback, ms),
+      clearTimeout: clear,
+      setInterval: (callback, ms) => add("interval", callback, ms),
+      clearInterval: clear
+    },
+    // Runs every due callback, in time order, up to `ms` from now.
+    async advance(ms) {
+      const until = now + ms;
+      for (;;) {
+        const due = pending.filter((timer) => !timer.cleared && timer.at <= until).sort((left, right) => left.at - right.at)[0];
+        if (!due) break;
+        now = due.at;
+        if (due.kind === "timeout") due.cleared = true;
+        else due.at += due.ms;
+        due.callback();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      now = until;
+    }
+  };
+}
+
+test("start also checks once about 30 seconds in, unref'd, without overlapping the interval", async () => {
+  const fake = fakeTimers();
+  let reads = 0;
+  let release = null;
+  const watcher = createSecurityWatcher({
+    readPlan: async () => {
+      reads += 1;
+      if (reads === 1) await new Promise((resolve) => { release = resolve; });
+      return plan([]);
+    },
+    notify: async () => ({ sent: true }),
+    store: memoryStore(),
+    intervalMs: 40_000,
+    timers: fake.timers
+  });
+  watcher.start();
+  const startup = fake.pending.find((timer) => timer.kind === "timeout");
+  assert.ok(startup, "a one-off startup check is scheduled");
+  assert.equal(startup.ms, 30_000);
+  assert.equal(startup.unrefed, true, "the startup check never keeps the process alive");
+  assert.equal(fake.pending.find((timer) => timer.kind === "interval").unrefed, true);
+  await fake.advance(29_999);
+  assert.equal(reads, 0, "nothing before 30 seconds");
+  await fake.advance(1);
+  assert.equal(reads, 1, "the startup check ran at 30 seconds");
+  // The interval fires at 40 s while the startup read is still waiting: it
+  // shares that check rather than starting a second one.
+  await fake.advance(10_000);
+  assert.equal(reads, 1, "no overlapping read");
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  await fake.advance(40_000);
+  assert.equal(reads, 2, "the interval carries on after");
+  await watcher.stop();
+  assert.ok(fake.pending.every((timer) => timer.cleared), "stop clears both timers");
+});
+
+test("stop before the startup check cancels it", async () => {
+  const fake = fakeTimers();
+  let reads = 0;
+  const watcher = createSecurityWatcher({
+    readPlan: async () => { reads += 1; return plan([]); },
+    notify: async () => ({ sent: true }),
+    store: memoryStore(),
+    timers: fake.timers
+  });
+  watcher.start();
+  await watcher.stop();
+  await fake.advance(10 * MINUTE);
+  assert.equal(reads, 0);
 });
 
 test("stop does not wait for a slow engine read, and nothing is written after it", async () => {

@@ -3312,6 +3312,9 @@ export async function createBroker(options = {}) {
     testInfrastructureServiceConnection: testDraftInfrastructureServiceConnection,
     executeLokiRead,
     executeSecurityRead,
+    // Tests and the demo only; the control plane validates it and defaults
+    // to its own TTL.
+    ...(Number.isSafeInteger(options.securityCacheTtlMs) ? { securityCacheTtlMs: options.securityCacheTtlMs } : {}),
     eventJournal,
     executePortainerContainerAction,
     executeProxmoxWorkloadAction,
@@ -3695,6 +3698,7 @@ export async function createBroker(options = {}) {
       performAction: (kind, body) => controlPlane.performAction(kind, body),
       readIndexers: () => controlPlane.readProwlarrIndexers(),
       readSecurity: {
+        configured: () => controlPlane.securityConfigured(),
         plan: () => controlPlane.readSecurityRoute("plan"),
         item: (id) => controlPlane.readSecurityRoute("planItem", { id, page: 1, pageSize: 20 })
       },

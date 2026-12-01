@@ -4,8 +4,10 @@ import {
   createSecurityController,
   renderSecurityInDepth,
   renderSecurityItemDetail,
-  renderSecurityOverview
+  renderSecurityOverview,
+  securityClock
 } from "../src/ui/security.js";
+import { createSecurityCache } from "../server/security-cache.mjs";
 
 // Render tests for the Security workspace. The view models are the browser
 // API's own responses: { available, reason, fetchedAt, lastGoodAt, engine }
@@ -14,6 +16,8 @@ import {
 const NOW = Date.parse("2026-11-30T15:00:00.000Z");
 const MINUTE = 60_000;
 const ID = (n) => n.toString(16).padStart(16, "0");
+// The server sends fetchedAt and lastGoodAt as ISO strings (security-cache.mjs).
+const ISO = (milliseconds) => new Date(milliseconds).toISOString();
 
 function item(n, overrides = {}) {
   return {
@@ -43,8 +47,8 @@ function plan(overrides = {}, responseOverrides = {}) {
   return {
     available: true,
     reason: null,
-    fetchedAt: NOW - MINUTE,
-    lastGoodAt: NOW - MINUTE,
+    fetchedAt: ISO(NOW - MINUTE),
+    lastGoodAt: ISO(NOW - MINUTE),
     engine: {
       computedAt: NOW - 4 * MINUTE,
       stale: false,
@@ -63,7 +67,7 @@ function plan(overrides = {}, responseOverrides = {}) {
   };
 }
 
-const holds = (items = []) => ({ available: true, reason: null, fetchedAt: NOW, lastGoodAt: NOW, engine: { items } });
+const holds = (items = []) => ({ available: true, reason: null, fetchedAt: ISO(NOW), lastGoodAt: ISO(NOW), engine: { items } });
 
 test("overview shows the count line and tiers 1–2 in full, routine collapsed", () => {
   const html = renderSecurityOverview({ plan: plan(), holds: holds(), now: NOW });
@@ -127,15 +131,17 @@ test("stale or unavailable engine shows the banner with the last good time", () 
   assert.match(stale, /role="status"/u);
 
   const down = renderSecurityOverview({
-    plan: plan({}, { available: false, reason: "UNREACHABLE", fetchedAt: null, lastGoodAt: NOW - 50 * MINUTE }),
+    plan: plan({}, { available: false, reason: "UNREACHABLE", fetchedAt: ISO(NOW - 50 * MINUTE), lastGoodAt: ISO(NOW - 50 * MINUTE) }),
     holds: holds(),
     now: NOW
   });
   assert.match(down, /Security engine not reporting since [^<]*\d{1,2}:\d{2}[^<]*\. Everything below may be out of date\./u);
+  assert.ok(down.includes(`not reporting since ${securityClock(NOW - 50 * MINUTE, NOW)}.`), "the banner names the last good time");
+  assert.doesNotMatch(down, /no earlier data/u);
   assert.match(down, /1 to fix now/u, "the last good plan is still shown under the banner");
 
   const nothing = renderSecurityOverview({
-    plan: { available: false, reason: "UNREACHABLE", fetchedAt: null, lastGoodAt: null, engine: null, marks: null, alerts: { off: true } },
+    plan: { available: false, reason: "UNREACHABLE", fetchedAt: null, lastGoodAt: null, engine: null, marks: null, alerts: { off: true, reason: "UNAVAILABLE" } },
     holds: null,
     now: NOW
   });
@@ -143,9 +149,38 @@ test("stale or unavailable engine shows the banner with the last good time", () 
   assert.doesNotMatch(nothing, /to fix now|all clear/iu);
 });
 
+test("a response shaped by the real last-good cache shows the outage banner with the last good time", async () => {
+  let clock = NOW - 50 * MINUTE;
+  const cache = createSecurityCache({ ttlMs: 60_000, now: () => clock });
+  const engine = plan().engine;
+  const good = await cache.get("security:1:plan:/api/v1/plan", async () => engine, { pinned: true });
+  assert.equal(typeof good.lastGoodAt, "string", "the cache sends ISO strings");
+  clock = NOW;
+  const down = await cache.get("security:1:plan:/api/v1/plan", async () => {
+    throw Object.assign(new Error("connect ECONNREFUSED"), { code: "UNREACHABLE" });
+  }, { pinned: true });
+  assert.equal(down.available, false);
+  assert.ok(down.engine);
+  // As control-plane.mjs sends it: the cache result plus marks and alerts.
+  const html = renderSecurityOverview({ plan: { ...down, marks: {}, alerts: { off: false } }, holds: holds(), now: NOW });
+  assert.ok(html.includes(`Security engine not reporting since ${securityClock(NOW - 50 * MINUTE, NOW)}. Everything below may be out of date.`), html.slice(0, 600));
+  assert.doesNotMatch(html, /no earlier data/u);
+
+  const section = await (async () => {
+    const sectionCache = createSecurityCache({ ttlMs: 60_000, now: () => clock });
+    clock = NOW - 50 * MINUTE;
+    await sectionCache.get("security:1:assets:/api/v1/assets", async () => ({ items: [], total: 0 }));
+    clock = NOW;
+    return sectionCache.get("security:1:assets:/api/v1/assets", async () => { throw Object.assign(new Error("down"), { code: "UNREACHABLE" }); });
+  })();
+  const inDepth = renderSecurityInDepth({ plan: { ...down, marks: {}, alerts: { off: false } }, holds: holds(), sections: { machines: section }, now: NOW }, "machines");
+  assert.ok(inDepth.includes(`not reporting since ${securityClock(NOW - 50 * MINUTE, NOW)}.`));
+  assert.doesNotMatch(inDepth, /no earlier data/u);
+});
+
 test("NOT_CONFIGURED shows a connect card, not the outage banner", () => {
   const html = renderSecurityOverview({
-    plan: { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: {}, alerts: { off: true } },
+    plan: { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: {}, alerts: { off: true, reason: "UNAVAILABLE" } },
     holds: null,
     now: NOW
   });
@@ -155,8 +190,18 @@ test("NOT_CONFIGURED shows a connect card, not the outage banner", () => {
 });
 
 test("alerts off is noted in the header", () => {
-  const html = renderSecurityOverview({ plan: plan({}, { alerts: { off: true } }), holds: holds(), now: NOW });
+  const html = renderSecurityOverview({ plan: plan({}, { alerts: { off: true, reason: "NO_NOTIFY" } }), holds: holds(), now: NOW });
   assert.match(html, /Alerts are off \(no Home Assistant notify set up\)/u);
+  assert.doesNotMatch(html, /Alerts are unavailable/u);
+});
+
+test("alerts that are unavailable say so, not that Home Assistant is missing", () => {
+  for (const alerts of [{ off: true, reason: "UNAVAILABLE" }, { off: true }]) {
+    const html = renderSecurityOverview({ plan: plan({}, { alerts }), holds: holds(), now: NOW });
+    assert.match(html, /Alerts are unavailable right now/u);
+    assert.doesNotMatch(html, /Home Assistant/u);
+  }
+  assert.doesNotMatch(renderSecurityOverview({ plan: plan(), holds: holds(), now: NOW }), /Alerts are/u);
 });
 
 test("unknown counts render as 'unknown', not 0", () => {
@@ -394,7 +439,7 @@ function routingApi(handlers) {
     for (const [match, handler] of handlers) {
       if (match(path, method)) return handler(path, options);
     }
-    return { available: true, reason: null, fetchedAt: NOW, lastGoodAt: NOW, engine: { items: [] } };
+    return { available: true, reason: null, fetchedAt: ISO(NOW), lastGoodAt: ISO(NOW), engine: { items: [] } };
   };
   return { api, calls };
 }
@@ -407,7 +452,8 @@ for (const [code, status, expected] of [
   ["SECURITY_ITEM_NOT_CURRENT", 409, /changed since you loaded it/u],
   ["SECURITY_MARK_LIMIT", 409, /too many done marks open; clear some first/u],
   ["SECURITY_NOT_CONFIGURED", 409, /^No security engine is connected\.$/u],
-  ["SECURITY_MARKS_UNAVAILABLE", 503, /^Marking items done is temporarily unavailable\.$/u]
+  ["SECURITY_MARKS_UNAVAILABLE", 503, /^Marking items done is temporarily unavailable\.$/u],
+  ["SECURITY_PLAN_UNAVAILABLE", 409, /^The security engine isn(?:'|’)t reporting right now; try again when it is\.$/u]
 ]) {
   test(`a mark refused with ${code} tells the owner what really happened`, async () => {
     const serverMessages = {
@@ -415,7 +461,8 @@ for (const [code, status, expected] of [
       SECURITY_ITEM_NOT_CURRENT: "That item is no longer in the plan.",
       SECURITY_MARK_LIMIT: "Too many marks.",
       SECURITY_NOT_CONFIGURED: "No security engine is connected.",
-      SECURITY_MARKS_UNAVAILABLE: "Marking items done is temporarily unavailable."
+      SECURITY_MARKS_UNAVAILABLE: "Marking items done is temporarily unavailable.",
+      SECURITY_PLAN_UNAVAILABLE: "The security plan is not available right now."
     };
     const { api, calls } = routingApi([
       [isPlan, () => plan()],

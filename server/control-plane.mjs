@@ -4430,14 +4430,30 @@ export async function createControlPlane(options) {
     return loadSecurityRoute(state, service, authorized, parameters);
   }
 
-  // `alerts.off` beside the plan: true unless the watcher says alerts are on.
-  function securityAlertsView() {
-    if (!securityAlertsStatus) return { off: true };
+  // Whether a security engine is configured and enabled, whatever its
+  // connection state (Helmy's security_status tool is offered on this).
+  function securityConfigured() {
     try {
-      return { off: securityAlertsStatus()?.off !== false };
+      const { service } = securityConnection();
+      return Boolean(service) && service.enabled !== false;
     } catch {
-      return { off: true };
+      return false;
     }
+  }
+
+  // `alerts` beside the plan: { off: false } only when the watcher says alerts
+  // are on. Off says why: NO_NOTIFY when no Home Assistant notify target is
+  // set up, UNAVAILABLE when there is no watcher or its status can't be read.
+  function securityAlertsView() {
+    if (!securityAlertsStatus) return { off: true, reason: "UNAVAILABLE" };
+    let status;
+    try {
+      status = securityAlertsStatus();
+    } catch {
+      return { off: true, reason: "UNAVAILABLE" };
+    }
+    if (status?.off === false) return { off: false };
+    return status?.off === true ? { off: true, reason: "NO_NOTIFY" } : { off: true, reason: "UNAVAILABLE" };
   }
 
   // The owner's done-marks, reconciled against this plan response and added
@@ -4498,6 +4514,10 @@ export async function createControlPlane(options) {
     // plan, never from the request.
     const result = await loadSecurityRoute(state, service, authorized, {});
     if (!result.engine) fail(503, "SECURITY_PLAN_UNAVAILABLE", "The security plan is not available right now.");
+    // A last-good plan is not current evidence: never mark against it.
+    if (result.available === false) {
+      fail(409, "SECURITY_PLAN_UNAVAILABLE", "The security engine isn't reporting right now; try again when it is.");
+    }
     const items = Array.isArray(result.engine.items) ? result.engine.items : [];
     const item = items.find((candidate) => candidate?.id === body.itemId);
     if (!item) fail(409, "SECURITY_ITEM_NOT_CURRENT", "That item is no longer in the plan. Refresh and try again.");
@@ -6111,6 +6131,7 @@ export async function createControlPlane(options) {
     setAgent(value) { agent = value; },
     setSecurityAlertsStatus(value) { securityAlertsStatus = typeof value === "function" ? value : null; },
     readSecurityRoute,
+    securityConfigured,
     // Runs a control action with the same checks as the browser routes. Used
     // by the agent for owner-approved proposals and owner-written rules.
     performAction(kind, body) {

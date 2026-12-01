@@ -99,8 +99,21 @@ function sumOf(entries, field) {
   return total;
 }
 
-export function securityAge(at, now) {
-  if (!isNumber(at)) return "unknown";
+// A time from the browser API as epoch milliseconds, or null. The engine's own
+// times (computedAt, expiresAt, evidenceAt) are epoch ms; Helmsman's cache
+// times (fetchedAt, lastGoodAt) are ISO strings. Both are accepted here.
+export function securityTime(value) {
+  if (isNumber(value)) return value;
+  if (typeof value === "string" && value) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+export function securityAge(value, now) {
+  const at = securityTime(value);
+  if (at === null) return "unknown";
   const minutes = Math.max(0, Math.round((now - at) / 60_000));
   if (minutes < 1) return "less than a minute";
   if (minutes < 120) return `${minutes} min`;
@@ -109,16 +122,18 @@ export function securityAge(at, now) {
   return `${Math.round(hours / 24)} days`;
 }
 
-export function securityClock(at, now) {
-  if (!isNumber(at)) return "an unknown time";
+export function securityClock(value, now) {
+  const at = securityTime(value);
+  if (at === null) return "an unknown time";
   const date = new Date(at);
   const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   if (new Date(now).toDateString() === date.toDateString()) return time;
   return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
 }
 
-function dateOnly(at) {
-  if (!isNumber(at)) return "unknown";
+function dateOnly(value) {
+  const at = securityTime(value);
+  if (at === null) return "unknown";
   return new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
@@ -168,8 +183,12 @@ function outageBanner(response, engine, now) {
   const unavailable = response?.available === false;
   const stale = engine?.stale === true;
   if (!unavailable && !stale) return "";
-  const since = unavailable ? (response.lastGoodAt ?? engine?.computedAt ?? null) : engine?.computedAt ?? null;
-  const headline = isNumber(since)
+  // Unavailable: when Helmsman last read the engine successfully (ISO from the
+  // cache), else the plan's own computedAt. Stale: the plan's computedAt.
+  const since = unavailable
+    ? securityTime(response.lastGoodAt) ?? securityTime(response.fetchedAt) ?? securityTime(engine?.computedAt)
+    : securityTime(engine?.computedAt);
+  const headline = since !== null
     ? `Security engine not reporting since ${securityClock(since, now)}. Everything below may be out of date.`
     : "Security engine not reporting. Helmsman has no earlier data to show.";
   const detail = unavailable ? reasonText(response.reason) : "The engine answers, but its last full check is too old.";
@@ -187,10 +206,17 @@ function connectCard() {
 
 function header(engine, response, now) {
   const age = isNumber(engine?.computedAt) ? `engine data ${securityAge(engine.computedAt, now)} ago` : "engine data: none yet";
-  const alertsOff = response?.alerts?.off === true;
+  const alerts = response?.alerts;
+  // Only NO_NOTIFY names Home Assistant as the cause; any other "off" is
+  // unavailable, never a guessed reason.
+  const alertsNote = alerts?.off !== true
+    ? ""
+    : alerts.reason === "NO_NOTIFY"
+      ? "Alerts are off (no Home Assistant notify set up)"
+      : "Alerts are unavailable right now";
   return `<header class="sec-header">
     <div><span class="section-kicker">Security</span><h2>What to fix</h2></div>
-    <div class="sec-header__meta"><span class="sec-age">${escapeHtml(age)}</span>${alertsOff ? `<span class="sec-alerts-off">Alerts are off (no Home Assistant notify set up)</span>` : ""}</div>
+    <div class="sec-header__meta"><span class="sec-age">${escapeHtml(age)}</span>${alertsNote ? `<span class="sec-alerts-off">${escapeHtml(alertsNote)}</span>` : ""}</div>
   </header>`;
 }
 
@@ -870,6 +896,8 @@ export function createSecurityController(deps) {
       const code = error?.code;
       if (code === "SECURITY_ITEM_CHANGED" || code === "SECURITY_ITEM_NOT_CURRENT") {
         deps.toast("This item changed since you loaded it, so nothing was marked. Here's the latest.", "danger");
+      } else if (code === "SECURITY_PLAN_UNAVAILABLE") {
+        deps.toast("The security engine isn't reporting right now; try again when it is.", "danger");
       } else if (code === "SECURITY_MARK_LIMIT") {
         deps.toast("You have too many done marks open; clear some first.", "danger");
       } else if (error?.status === 404 && !adding) {

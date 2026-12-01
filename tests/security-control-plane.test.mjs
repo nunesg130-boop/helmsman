@@ -347,7 +347,7 @@ test("no security connection configured: available:false, reason NOT_CONFIGURED"
     const missing = await get(context, authentication, "/api/v2/security/plan");
     assert.equal(missing.status, 200, JSON.stringify(missing.json));
     // No marks store in this harness: marks are unknown, not empty.
-    assert.deepEqual(missing.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: null, alerts: { off: true } });
+    assert.deepEqual(missing.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: null, alerts: { off: true, reason: "UNAVAILABLE" } });
 
     const engine = await createEngine(context, authentication, { enabled: false });
     for (const pathname of ["/api/v2/security/plan", "/api/v2/security/in-depth/machines"]) {
@@ -660,7 +660,7 @@ test("security reads survive a Jellyfin outage", async () => {
     const plan = await request(port, "/api/v2/security/plan", owner);
     assert.equal(plan.status, 200, JSON.stringify(plan.json));
     assert.notEqual(plan.json?.code, "JELLYFIN_AUTH_UNAVAILABLE");
-    assert.deepEqual(plan.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: {}, alerts: { off: true } });
+    assert.deepEqual(plan.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: {}, alerts: { off: true, reason: "NO_NOTIFY" } }, "the full server runs a watcher; no Home Assistant target is set up");
     const machines = await request(port, "/api/v2/security/in-depth/machines", owner);
     assert.equal(machines.status, 200, JSON.stringify(machines.json));
   } finally {
@@ -767,23 +767,40 @@ test("readSecurityRoute reads the engine server-side without a session", async (
   }
 });
 
+test("securityConfigured follows the saved, enabled connection whatever the engine's state", async () => {
+  const context = await start({ read: () => { throw Object.assign(new Error("down"), { code: "UNREACHABLE" }); } });
+  try {
+    assert.equal(context.controlPlane.securityConfigured(), false);
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    assert.equal(context.controlPlane.securityConfigured(), true);
+    assert.equal((await context.controlPlane.readSecurityRoute("plan")).available, false, "the engine is unreachable");
+    assert.equal(context.controlPlane.securityConfigured(), true, "still configured while the engine is down");
+    await request(context.port, `/api/v2/infrastructure/services/${engine.id}`, { method: "PUT", ...authentication, body: { enabled: false } });
+    assert.equal(context.controlPlane.securityConfigured(), false);
+  } finally {
+    await stop(context);
+  }
+});
+
 test("plan responses say whether security alerts are off", async () => {
   let off = true;
   const context = await start({ read: () => ({ computedAt: 1, stale: false, items: [] }) });
   try {
     const authentication = await claim(context);
     await createEngine(context, authentication);
-    // No watcher: alerts are off.
-    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: true });
+    // No watcher: alerts are off because they are unavailable, not for want
+    // of a notify target.
+    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: true, reason: "UNAVAILABLE" });
     context.controlPlane.setSecurityAlertsStatus(() => ({ off }));
-    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: true });
+    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: true, reason: "NO_NOTIFY" });
     off = false;
     assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: false });
     // Only the plan carries it.
     assert.equal(Object.hasOwn((await get(context, authentication, "/api/v2/security/holds")).json, "alerts"), false);
     // A broken status reads as off, never as on.
     context.controlPlane.setSecurityAlertsStatus(() => { throw new Error("broken"); });
-    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: true });
+    assert.deepEqual((await get(context, authentication, "/api/v2/security/plan")).json.alerts, { off: true, reason: "UNAVAILABLE" });
   } finally {
     await stop(context);
   }

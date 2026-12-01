@@ -41,6 +41,7 @@ function parseArguments(argv) {
     else if (argument === "--data") options.data = argv[++index];
     else if (argument === "--outage") options.outage = true;
     else if (argument === "--stale-security") options.staleSecurity = true;
+    else if (argument === "--security-down") options.securityDown = true;
     else if (argument === "--help" || argument === "-h") options.help = true;
     else throw new Error(`Unknown option ${argument}. Try --help.`);
   }
@@ -663,6 +664,14 @@ function setSecurityStale(value = true) {
   securityStale = Boolean(value);
 }
 
+// `setSecurityDown(true)` makes the engine unreachable: every read fails as a
+// refused connection would, so Helmsman serves its last good data under the
+// outage banner.
+let securityDown = false;
+function setSecurityDown(value = true) {
+  securityDown = Boolean(value);
+}
+
 const SECURITY_DAY = 86_400_000;
 const SECURITY_TARGETS = Object.freeze({
   proxy: { assetKey: "lxc-proxy", assetName: "Caddy proxy", container: "caddy" },
@@ -789,13 +798,98 @@ function securityEngine(routeId, parameters = {}) {
         }
       ]
     };
-    case "asset": return null;
+    case "asset": return securityAsset(parameters.key, now, computedAt);
+    case "vulnerabilities": return securityVulnerabilities(parameters, items, computedAt);
     default: return null;
   }
 }
 
+// One machine's detail, shaped like the engine's /api/v1/assets/{key}.
+const SECURITY_ASSET_CHECKS = Object.freeze({
+  "lxc-proxy": [["tls-certificate-expiry", "ok", "The certificate is valid for 61 more days."], ["image-age", "issue", "The Caddy image is 94 days old and has a known exploited flaw."], ["ssh-password-auth", "ok", "Password sign-in is off."]],
+  "vm-media": [["os-support", "issue", "The image's base system is past its end of support."], ["ssh-password-auth", "ok", "Password sign-in is off."], ["firewall", "unknown", "The agent couldn't read the firewall rules."]],
+  "lxc-files": [["image-age", "issue", "OpenCloud is two patch releases behind."], ["ssh-password-auth", "ok", "Password sign-in is off."]],
+  "lxc-db": [["ssh-password-auth", "issue", "SSH accepts passwords from the whole network."], ["disk-encryption", "unknown", "The engine cannot see this host's disks."], ["auto-updates", "ok", "Unattended security updates are on."], ["firewall", "ok", "Only the app subnet can reach port 5432."]],
+  "lxc-dns": [["package-updates", "issue", "Six routine package updates are waiting."], ["ssh-password-auth", "ok", "Password sign-in is off."]],
+  "host-norco": [["kernel-version", "issue", "A newer kernel fixes four medium-severity flaws."], ["smart-health", "ok", "All disks pass SMART checks."], ["ipmi-exposure", "unknown", "The BMC's network can't be reached from the engine."]]
+});
+
+function securityAsset(key, now, computedAt) {
+  const target = Object.values(SECURITY_TARGETS).find((candidate) => candidate.assetKey === key);
+  if (!target) return null;
+  const assetClass = key.startsWith("host-") ? "host" : key.startsWith("vm-") ? "vm" : "lxc";
+  return {
+    asset: {
+      assetKey: key,
+      class: assetClass,
+      name: target.assetName,
+      sources: {
+        pve: { node: "norco", vmid: 100 + Object.keys(SECURITY_ASSET_CHECKS).indexOf(key), type: assetClass === "host" ? "node" : assetClass },
+        wazuh: { id: String(Object.keys(SECURITY_ASSET_CHECKS).indexOf(key) + 1).padStart(3, "0") },
+        ...(target.container ? { docker: { name: target.container } } : {}),
+        network: { ip: `10.77.0.${30 + Object.keys(SECURITY_ASSET_CHECKS).indexOf(key)}` }
+      },
+      lastSeenAt: now - 300_000
+    },
+    checks: SECURITY_ASSET_CHECKS[key].map(([checkId, state, reason]) => ({
+      assetKey: key,
+      assetName: target.assetName,
+      assetClass,
+      checkId,
+      state,
+      reason,
+      roaming: false,
+      evaluatedAt: computedAt,
+      lastOkAt: state === "ok" ? computedAt : now - 4 * SECURITY_DAY,
+      stateSince: state === "ok" ? now - 30 * SECURITY_DAY : now - 4 * SECURITY_DAY
+    })),
+    software: [
+      { name: "openssl", version: "3.0.11-1" },
+      { name: "openssh-server", version: "1:9.2p1-2+deb12u3" },
+      { name: "linux-image-amd64", version: "6.1.0-26" }
+    ],
+    softwareTruncated: false,
+    softwareCollectedAt: computedAt,
+    softwareStale: false,
+    ports: {
+      items: [
+        { protocol: "tcp", localIp: "0.0.0.0", localPort: 22, process: "sshd", pid: 412 },
+        ...(key === "lxc-db" ? [{ protocol: "tcp", localIp: "0.0.0.0", localPort: 5432, process: "postgres", pid: 977 }] : [])
+      ],
+      collectedAt: computedAt,
+      stale: false
+    },
+    containers: {
+      items: target.container
+        ? [{ name: target.container, image: `${target.container}:latest`, imageId: `sha256:${"0".repeat(63)}1`, state: "running", status: "Up 6 days", ports: [] }]
+        : [],
+      collectedAt: computedAt,
+      stale: false
+    }
+  };
+}
+
+// The vulnerabilities route, filtered by asset like the engine's.
+function securityVulnerabilities(parameters, items, computedAt) {
+  const limit = Number(parameters.limit ?? 50);
+  const offset = Number(parameters.offset ?? 0);
+  const all = items
+    .filter((item) => item.kind !== "check" && (!parameters.asset || item.target.assetKey === parameters.asset))
+    .flatMap((item) => [
+      { source: "grype", assetKey: item.target.assetKey, assetName: item.target.assetName, container: item.target.container, cve: item.kevCves[0] || "CVE-2024-21626", pkg: { name: "libssl3", version: "3.0.11-1", type: "deb" }, severity: "high", cvss: 8.1, fixState: "fix-available-not-applied", fixedVersion: "3.0.13-1", kev: item.kevCves.length > 0, likely: item.tier === 1, exposure: "internet", detectedAt: computedAt },
+      { source: "grype", assetKey: item.target.assetKey, assetName: item.target.assetName, container: item.target.container, cve: "CVE-2024-0727", pkg: { name: "openssl", version: "3.0.11-1", type: "deb" }, severity: "medium", cvss: 5.5, fixState: "no-fix-exists", kev: false, likely: false, exposure: "lan", detectedAt: computedAt }
+    ])
+    .filter((finding) => (!parameters.severity || finding.severity === parameters.severity)
+      && (!parameters.kev || String(finding.kev) === parameters.kev)
+      && (!parameters.fix || finding.fixState === parameters.fix));
+  return { items: all.slice(offset, offset + limit), total: all.length, limit, offset, exposureStatus: "ok", findingsStale: false, kevStale: false, epssStale: false, threatDataStale: false };
+}
+
 async function dispatchSecurity({ routeId, parameters }) {
   authorizeSecurityRoute(routeId, "GET", parameters);
+  if (securityDown) {
+    throw Object.assign(new Error("The demo security engine is not answering."), { status: 502, code: "UNREACHABLE" });
+  }
   const body = securityEngine(routeId, parameters);
   if (!body) {
     throw Object.assign(new Error("The demo security engine has no data for that route."), {
@@ -1185,6 +1279,25 @@ async function seedLaunchpad(context, owner, portainerId, proxmoxId) {
   for (const [groupId, tile] of tiles) await apply({ op: "addTile", pageId: "home", groupId, tile }, `Adding the ${tile.title} launchpad tile`);
 }
 
+// Reads every Security page view once while the engine answers, so Helmsman
+// holds last good data for each, then takes the engine down. The parameters
+// match the browser's own requests (src/ui/security.js), so they share keys.
+async function takeSecurityDown(broker) {
+  const reads = [
+    ["plan", {}],
+    ["holds", {}],
+    ["assets", { page: "1", pageSize: "200" }],
+    ["exposure", {}],
+    ["images", {}],
+    ["unknowns", { page: "1", pageSize: "200" }]
+  ];
+  for (const [routeId, parameters] of reads) {
+    const result = await broker.controlPlane.readSecurityRoute(routeId, parameters);
+    if (result.available !== true) throw new Error(`The demo security engine did not answer ${routeId} before going down.`);
+  }
+  setSecurityDown(true);
+}
+
 // -------------------------------------------------------------------- main --
 
 /**
@@ -1194,6 +1307,7 @@ async function seedLaunchpad(context, owner, portainerId, proxmoxId) {
 export async function startDemo(options = {}) {
   const port = options.port ?? 4180;
   setSecurityStale(options.staleSecurity === true);
+  setSecurityDown(false);
   let dataDir;
   let temporary = false;
   if (options.data) {
@@ -1215,6 +1329,9 @@ export async function startDemo(options = {}) {
     dispatchSecurity,
     dispatchAgent,
     ...(options.monitorIntervalMs ? { monitorIntervalMs: options.monitorIntervalMs } : {}),
+    // With the engine down, every read goes to it, so the last good data is
+    // shown under the outage banner at once rather than after the cache TTL.
+    ...(options.securityDown === true ? { securityCacheTtlMs: 0 } : {}),
     log: (message) => {
       if (process.env.HELMSMAN_DEMO_VERBOSE) process.stdout.write(`${message}\n`);
     }
@@ -1240,6 +1357,7 @@ export async function startDemo(options = {}) {
 
   try {
     if (broker.setupToken) await configure(context);
+    if (options.securityDown === true) await takeSecurityDown(broker);
   } catch (error) {
     await stop();
     throw error;
@@ -1255,6 +1373,7 @@ export async function startDemo(options = {}) {
     makeUnhealthy,
     stallDownload,
     setSecurityStale,
+    setSecurityDown,
     failIndexer,
     recoverIndexer,
     demoIndexerSecret: DEMO_INDEXER_SECRET,
@@ -1269,13 +1388,15 @@ async function main() {
   (await import("../server/diagnostics.mjs")).installOutputCapture();
   if (options.help) {
     process.stdout.write([
-      "Usage: npm run demo -- [--port 4180] [--data DIR] [--outage] [--stale-security]",
+      "Usage: npm run demo -- [--port 4180] [--data DIR] [--outage] [--stale-security] [--security-down]",
       "",
       "Runs Helmsman against built-in fake services on http://127.0.0.1:PORT.",
       `Sign in with ${DEMO_USERNAME} / ${DEMO_PASSWORD}.`,
       "Without --data, a temporary data directory is created and removed on exit.",
       "--outage stops Sonarr a minute after start so you can watch the agent react.",
       "--stale-security makes the demo security engine report an old, stale plan.",
+      "--security-down makes the demo security engine unreachable after Helmsman has read it once,",
+      "  so the Security page shows its last good data under the outage banner.",
       ""
     ].join("\n"));
     return;
