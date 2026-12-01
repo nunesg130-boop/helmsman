@@ -33,6 +33,7 @@ import { normalizeSeerrSeriesSeasons } from "./seerr-series-seasons.mjs";
 import { createOperationsMonitor } from "./monitor.mjs";
 import { createPersistentCache } from "./persistent-cache.mjs";
 import { createAcknowledgementStore } from "./acknowledgements.mjs";
+import { createSecurityMarkStore } from "./security-marks.mjs";
 import { createLaunchpadIconStore } from "./launchpad-icons.mjs";
 import { migrateLegacyLaunchpad } from "./launchpad-migrate.mjs";
 import { launchpadFrameOrigins } from "./launchpad-schema.mjs";
@@ -1695,6 +1696,14 @@ export async function createBroker(options = {}) {
       log("Helmsman ignored-warning storage is unavailable; every warning will count toward health.");
     }
   }
+  let securityMarks = options.securityMarks || null;
+  if (!securityMarks) {
+    try {
+      securityMarks = await createSecurityMarkStore({ dataDir, guard: options.stateGuard });
+    } catch {
+      log("Helmsman done-mark storage is unavailable; security items cannot be marked done.");
+    }
+  }
   let launchpad = options.launchpad || null;
   if (!launchpad) {
     try {
@@ -3288,6 +3297,7 @@ export async function createBroker(options = {}) {
     diagnostics,
     dataDir,
     acknowledgements,
+    securityMarks,
     launchpad,
     launchpadIcons,
     uiPreferences,

@@ -346,7 +346,7 @@ test("no security connection configured: available:false, reason NOT_CONFIGURED"
     const authentication = await claim(context);
     const missing = await get(context, authentication, "/api/v2/security/plan");
     assert.equal(missing.status, 200, JSON.stringify(missing.json));
-    assert.deepEqual(missing.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null });
+    assert.deepEqual(missing.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: {} });
 
     const engine = await createEngine(context, authentication, { enabled: false });
     for (const pathname of ["/api/v2/security/plan", "/api/v2/security/in-depth/machines"]) {
@@ -659,7 +659,7 @@ test("security reads survive a Jellyfin outage", async () => {
     const plan = await request(port, "/api/v2/security/plan", owner);
     assert.equal(plan.status, 200, JSON.stringify(plan.json));
     assert.notEqual(plan.json?.code, "JELLYFIN_AUTH_UNAVAILABLE");
-    assert.deepEqual(plan.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null });
+    assert.deepEqual(plan.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: {} });
     const machines = await request(port, "/api/v2/security/in-depth/machines", owner);
     assert.equal(machines.status, 200, JSON.stringify(machines.json));
   } finally {

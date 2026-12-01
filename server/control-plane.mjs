@@ -18,6 +18,7 @@ import {
 } from "./session-auth.mjs";
 import { tokenMatches } from "./state.mjs";
 import { isReportId } from "./acknowledgements.mjs";
+import { isSecurityItemId } from "./security-marks.mjs";
 import { DEFAULT_UI_THEME, UI_THEMES, isCardId, isUiTheme } from "./ui-preferences.mjs";
 import { LaunchpadIconError, MAX_ICON_BYTES } from "./launchpad-icons.mjs";
 import { LaunchpadStoreError } from "./launchpad-store.mjs";
@@ -1212,6 +1213,12 @@ export async function createControlPlane(options) {
     && typeof options.acknowledgements.add === "function"
     && typeof options.acknowledgements.remove === "function"
       ? options.acknowledgements
+      : null;
+  const securityMarkStore = options.securityMarks
+    && typeof options.securityMarks.add === "function"
+    && typeof options.securityMarks.remove === "function"
+    && typeof options.securityMarks.reconcile === "function"
+      ? options.securityMarks
       : null;
   const launchpadStore = options.launchpad
     && typeof options.launchpad.snapshot === "function"
@@ -4340,18 +4347,25 @@ export async function createControlPlane(options) {
       if (error instanceof SecurityError) fail(error.status, error.code, error.message);
       throw error;
     }
+    const respond = (result) => sendJson(response, 200, authorized.routeId === "plan" ? withSecurityMarks(result) : result);
     const { state, service } = securityConnection();
     if (!service || service.enabled === false) {
-      sendJson(response, 200, unavailableSecurity("NOT_CONFIGURED"));
+      respond(unavailableSecurity("NOT_CONFIGURED"));
       return;
     }
     if (!executeSecurityRead) {
-      sendJson(response, 200, unavailableSecurity("ENGINE_ERROR"));
+      respond(unavailableSecurity("ENGINE_ERROR"));
       return;
     }
+    respond(await loadSecurityRoute(state, service, authorized, parameters));
+  }
+
+  // One engine read through the last-good cache. Never rejects for an engine
+  // failure; see createSecurityCache.
+  function loadSecurityRoute(state, service, authorized, parameters) {
     const key = `${service.id}:${service.targetRevision}:${authorized.routeId}:${authorized.path}`;
     const pinned = authorized.routeId === "plan" || authorized.routeId === "holds";
-    const result = await securityCache.get(key, async () => {
+    return securityCache.get(key, async () => {
       const startedAt = Date.now();
       try {
         const target = parseInfrastructureServiceUrl(service.type, service.url);
@@ -4397,7 +4411,82 @@ export async function createControlPlane(options) {
         throw error;
       }
     }, { pinned });
-    sendJson(response, 200, result);
+  }
+
+  // The owner's done-marks, reconciled against this plan response and added
+  // beside it as `marks`. The cached engine body is shared between responses,
+  // so it is never modified: the response is a shallow copy and marks live
+  // only in their own field. A response that is not current engine evidence
+  // (engine unavailable, even with a last good body) reconciles against
+  // nothing, so no mark confirms or lapses on old data.
+  function withSecurityMarks(result) {
+    if (!securityMarkStore) return { ...result, marks: {} };
+    const current = result.available === true && result.engine ? result.engine : null;
+    let views;
+    try {
+      views = securityMarkStore.reconcile(current, Date.now());
+    } catch {
+      views = new Map();
+    }
+    return { ...result, marks: Object.fromEntries(views) };
+  }
+
+  // POST /api/v2/security/marks { itemId, evidenceAt } marks a current plan
+  // item done; DELETE /api/v2/security/marks/<id> removes the mark. Marks are
+  // Helmsman's own state: they never reach the engine.
+  async function securityMarksApi(request, response, url, itemId) {
+    // Owner gate, as in securityRead: every session is the owner today. When
+    // viewer accounts exist, this must also require the owner role.
+    const adding = itemId === null && request.method === "POST";
+    const removing = itemId !== null && request.method === "DELETE";
+    if (!adding && !removing) {
+      await authenticate(request, { requireCsrf: false, requireFresh: false });
+      fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
+    }
+    await authenticate(request, true);
+    if (url.search) fail(404, "NOT_FOUND", "Not found.");
+    if (!securityMarkStore) fail(503, "SECURITY_MARKS_UNAVAILABLE", "Marking items done is temporarily unavailable.");
+    if (removing) {
+      if (!isSecurityItemId(itemId)) fail(404, "NOT_FOUND", "Not found.");
+      if (!await securityMarkStore.remove(itemId)) {
+        fail(404, "SECURITY_MARK_NOT_FOUND", "That item is not marked done.");
+      }
+      sendJson(response, 200, { removed: itemId });
+      return;
+    }
+    const body = requirePlainObject(await readBoundedJson(request));
+    requireExactKeys(body, ["itemId", "evidenceAt"]);
+    const evidenceValid = body.evidenceAt === null || (Number.isSafeInteger(body.evidenceAt) && body.evidenceAt >= 0);
+    if (!isSecurityItemId(body.itemId) || !evidenceValid) {
+      fail(400, "INVALID_SECURITY_MARK", "Choose a current plan item to mark done.");
+    }
+    const { state, service } = securityConnection();
+    if (!service || service.enabled === false) {
+      fail(409, "SECURITY_NOT_CONFIGURED", "No security engine is connected.");
+    }
+    if (!executeSecurityRead) fail(503, "SECURITY_PLAN_UNAVAILABLE", "The security plan is not available right now.");
+    const authorized = authorizeSecurityRoute("plan", "GET", {});
+    // The item, its kind and its digest come from Helmsman's own copy of the
+    // plan, never from the request.
+    const result = await loadSecurityRoute(state, service, authorized, {});
+    if (!result.engine) fail(503, "SECURITY_PLAN_UNAVAILABLE", "The security plan is not available right now.");
+    const items = Array.isArray(result.engine.items) ? result.engine.items : [];
+    const item = items.find((candidate) => candidate?.id === body.itemId);
+    if (!item) fail(409, "SECURITY_ITEM_NOT_CURRENT", "That item is no longer in the plan. Refresh and try again.");
+    const currentEvidence = Number.isSafeInteger(item.evidenceAt) ? item.evidenceAt : null;
+    if (currentEvidence !== body.evidenceAt) {
+      fail(409, "SECURITY_ITEM_CHANGED", "That item has been scanned again since you loaded it. Refresh and try again.");
+    }
+    const kind = typeof item.kind === "string" && item.kind ? item.kind.slice(0, 64) : null;
+    const digest = typeof item.target?.digest === "string" && item.target.digest ? item.target.digest : null;
+    let mark;
+    try {
+      mark = await securityMarkStore.add(body.itemId, body.evidenceAt, { kind, digest });
+    } catch (error) {
+      if (error?.code === "SECURITY_MARK_LIMIT") fail(409, "SECURITY_MARK_LIMIT", error.message);
+      fail(400, "INVALID_SECURITY_MARK", "That item cannot be marked done.");
+    }
+    sendJson(response, 201, { itemId: body.itemId, mark });
   }
 
   function eventLogQuery(url) {
@@ -5799,6 +5888,11 @@ export async function createControlPlane(options) {
       }
       if (url.pathname === "/api/v2/infrastructure/services/test") {
         await testInfrastructureService(request, response);
+        return true;
+      }
+      const securityMarkMatch = url.pathname.match(/^\/api\/v2\/security\/marks(?:\/([^/]*))?$/u);
+      if (securityMarkMatch) {
+        await securityMarksApi(request, response, url, securityMarkMatch[1] ?? null);
         return true;
       }
       if (url.pathname.startsWith("/api/v2/security/")) {
