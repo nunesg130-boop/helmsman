@@ -23,6 +23,7 @@ import {
 import { createLaunchpadController } from "./ui/launchpad.js";
 import { createLaunchpadEditor } from "./ui/launchpad-editor.js";
 import { createNetworkMapController } from "./ui/network-map.js";
+import { createSecurityController } from "./ui/security.js";
 
 const main = document.querySelector("#main-content");
 const appShell = document.querySelector("#app");
@@ -143,7 +144,8 @@ const SHARED_ROUTES = new Set(["logs", "settings"]);
 const SYSTEM_ROUTES = new Set(["system", "launchpad", "manual", ...SHARED_ROUTES]);
 const MEDIA_ROUTES = new Set(["overview", "discover", "library", "requests", "activity", "calendar", "health", "connections", ...SHARED_ROUTES]);
 const INFRASTRUCTURE_ROUTES = new Set(["overview", "connectors", "proxmox", "workloads", "portainer", "network", "incidents", ...SHARED_ROUTES]);
-const ROUTES = new Set([...SYSTEM_ROUTES, ...MEDIA_ROUTES, ...INFRASTRUCTURE_ROUTES, "home", "pipeline", "services", "environments", "nodes"]);
+const SECURITY_ROUTES = new Set(["overview", "in-depth", ...SHARED_ROUTES]);
+const ROUTES = new Set([...SYSTEM_ROUTES, ...MEDIA_ROUTES, ...INFRASTRUCTURE_ROUTES, ...SECURITY_ROUTES, "home", "pipeline", "services", "environments", "nodes"]);
 const MEDIA_ROUTE_ALIASES = Object.freeze({ home: "overview", pipeline: "health", incidents: "health", services: "connections" });
 const INFRASTRUCTURE_ROUTE_ALIASES = Object.freeze({
   environments: "proxmox",
@@ -276,12 +278,13 @@ const ROUTE_TITLES = Object.freeze({
   workloads: "Workloads",
   portainer: "Portainer",
   network: "Network",
+  "in-depth": "In Depth",
   launchpad: "Launchpad",
   manual: "Manual",
   logs: "Logs",
   settings: "Settings"
 });
-const WORKSPACES = new Set(["system", "media", "infrastructure"]);
+const WORKSPACES = new Set(["system", "media", "infrastructure", "security"]);
 
 function savedWorkspace() {
   try {
@@ -656,6 +659,9 @@ function currentRoute() {
     const aliased = MEDIA_ROUTE_ALIASES[candidate] || candidate;
     return MEDIA_ROUTES.has(aliased) ? aliased : "overview";
   }
+  if (state.workspace === "security") {
+    return SECURITY_ROUTES.has(candidate) ? candidate : "overview";
+  }
   const aliased = INFRASTRUCTURE_ROUTE_ALIASES[candidate] || candidate;
   return INFRASTRUCTURE_ROUTES.has(aliased) ? aliased : "overview";
 }
@@ -694,7 +700,9 @@ async function switchWorkspace(value, requestedRoute = "") {
     ? SYSTEM_ROUTES
     : workspace === "media"
       ? MEDIA_ROUTES
-      : INFRASTRUCTURE_ROUTES;
+      : workspace === "security"
+        ? SECURITY_ROUTES
+        : INFRASTRUCTURE_ROUTES;
   const requestedDestination = String(requestedRoute || "").toLowerCase();
   if (workspace === state.workspace && !requestedDestination) return;
   closeModal();
@@ -7908,6 +7916,41 @@ function syncNetworkPage({ live = false } = {}) {
   else if (live) controller.refreshLive();
 }
 
+// Security --------------------------------------------------------------
+// The Security workspace (owner only): Overview and In Depth over
+// /api/v2/security/*. Like the network map, the page markup is a stable
+// shell; security.js owns what is inside it, fetches, and polls the plan
+// every minute while the workspace is open and the tab is visible.
+
+let securityControllerInstance = null;
+
+function securityController() {
+  if (!securityControllerInstance) {
+    securityControllerInstance = createSecurityController({
+      setMarkup,
+      toast: showToast,
+      api,
+      openModal
+    });
+  }
+  return securityControllerInstance;
+}
+
+function renderSecurityPage() {
+  return `<div class="page security-page" data-security-root data-security-route="${escapeHtml(state.route)}"></div>`;
+}
+
+function syncSecurityPage() {
+  const root = main?.querySelector?.("[data-security-root]");
+  const active = state.status?.authenticated && state.workspace === "security" && ["overview", "in-depth"].includes(state.route) && root;
+  if (!active) {
+    securityControllerInstance?.unmount();
+    return;
+  }
+  const controller = securityController();
+  if (!controller.isMountedOn(root) || controller.route() !== state.route) controller.mount(root, state.route);
+}
+
 // Manual ----------------------------------------------------------------
 // The owner's Markdown manual lives in the data volume. The page renders it
 // through the escaping subset in manual-markdown.js and keeps every edit in
@@ -8405,6 +8448,8 @@ const SEARCH_PAGES = Object.freeze([
   { workspace: "infrastructure", route: "portainer", title: "Portainer", area: "Infrastructure", terms: "docker containers stacks" },
   { workspace: "infrastructure", route: "network", title: "Network", area: "Infrastructure", terms: "map topology 3d diagram router switch lan" },
   { workspace: "infrastructure", route: "incidents", title: "Incidents", area: "Infrastructure", terms: "alerts problems" },
+  { workspace: "security", route: "overview", title: "Security overview", area: "Security", terms: "vulnerabilities fix plan kev patches updates cve" },
+  { workspace: "security", route: "in-depth", title: "Security in depth", area: "Security", terms: "machines public routes container images unknowns exclusions accepted risks holds" },
   { workspace: "system", route: "logs", title: "Logs", area: "Shared", terms: "journal loki events" },
   { workspace: "system", route: "settings", title: "Settings", area: "Shared", terms: "sessions network security" }
 ]);
@@ -8685,6 +8730,11 @@ function renderAuthenticatedRoute() {
     if (state.route === "logs") return renderLogsPage();
     return renderSettingsPage();
   }
+  if (state.workspace === "security") {
+    if (state.route === "overview" || state.route === "in-depth") return renderSecurityPage();
+    if (state.route === "logs") return renderLogsPage();
+    return renderSettingsPage();
+  }
   if (state.workspace === "media") {
     if (state.route === "overview") return renderMediaHome();
     if (state.route === "discover") return renderDiscoverPage();
@@ -8771,6 +8821,7 @@ function renderPage({ force = false, preserveFocus = false } = {}) {
 
   if (!force && markup === state.lastMarkup) {
     syncNetworkPage();
+    syncSecurityPage();
     syncLaunchpadPage();
     return;
   }
@@ -8801,6 +8852,7 @@ function renderPage({ force = false, preserveFocus = false } = {}) {
   }
   applyMediaFiltersInPlace();
   syncNetworkPage();
+  syncSecurityPage();
   syncLaunchpadPage();
   updateChrome();
   syncAgentHelper();
@@ -8931,7 +8983,10 @@ function updateChrome() {
   const infrastructure = configuredInfrastructureSnapshotForUi();
   const portainers = configuredPortainerServicesForUi();
   const infrastructureWorkspace = state.workspace === "infrastructure";
-  const systemWorkspace = state.workspace === "system";
+  const securityWorkspace = state.workspace === "security";
+  // The Security workspace has no monitor of its own in the top bar; it
+  // shows the combined system summary, as the Overview workspace does.
+  const systemWorkspace = state.workspace === "system" || securityWorkspace;
   const navigationAvailability = {
     proxmox: state.infrastructure.targets.length > 0,
     portainer: normalizedPortainerConfigurations().length > 0
@@ -8949,7 +9004,9 @@ function updateChrome() {
     : infrastructureWorkspace
       ? infrastructureOverall
       : normalized.overall.state;
-  if (pageEyebrow) pageEyebrow.textContent = systemWorkspace
+  if (pageEyebrow) pageEyebrow.textContent = securityWorkspace
+    ? "Security"
+    : systemWorkspace
     ? "All systems"
     : infrastructureWorkspace
       ? "Infrastructure"
@@ -8969,12 +9026,17 @@ function updateChrome() {
       || (Boolean(requiredService) && navigationAvailability[requiredService] !== true);
   });
   document.querySelectorAll(".workspace-system-only").forEach((element) => {
-    element.hidden = !systemWorkspace;
+    element.hidden = state.workspace !== "system";
+  });
+  document.querySelectorAll(".workspace-security-only").forEach((element) => {
+    element.hidden = !securityWorkspace;
   });
   const workspaceHome = `#/${workspaceLandingRoute(state.workspace)}`;
   document.querySelectorAll(".brand, .mobile-brand").forEach((link) => {
     link.setAttribute("href", workspaceHome);
-    link.setAttribute("aria-label", systemWorkspace
+    link.setAttribute("aria-label", securityWorkspace
+      ? "Helmsman security overview"
+      : systemWorkspace
       ? "Helmsman combined overview"
       : infrastructureWorkspace
         ? "Helmsman infrastructure overview"
@@ -13048,6 +13110,10 @@ sessionButton.addEventListener("click", () => {
 
 privacyButton?.addEventListener("click", () => {
   if (state.status?.authenticated) {
+    if (state.workspace === "security") {
+      void switchWorkspace("system", "system");
+      return;
+    }
     location.hash = state.workspace === "system"
       ? "#/system"
       : state.workspace === "infrastructure"

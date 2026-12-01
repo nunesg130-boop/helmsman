@@ -41,11 +41,13 @@
 !src/ui/operations-views.js
 !src/ui/manual-markdown.js
 !src/ui/network-map.js
+!src/ui/security.js
 !src/ui/operations.css
 !src/ui/control.css
 !src/ui/retro.css
 !src/ui/obsidian-glass.css
 !src/ui/network-map.css
+!src/ui/security.css
 !src/ui/launchpad.css
 !src/ui/launchpad.js
 !src/ui/launchpad-grid.js

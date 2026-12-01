@@ -205,9 +205,10 @@ function installFakeBrowser(fetchHandler, suffix) {
   const portainerNav = routeElements("portainer", { workspace: "infrastructure", service: "portainer" });
   const infrastructureOnly = [...infrastructureGlobalNav, ...proxmoxNav, ...portainerNav];
   const systemOnly = routeElements("system", { workspace: "system" });
+  const securityOnly = ["overview", "in-depth"].flatMap((route) => routeElements(route, { workspace: "security" }));
   const sharedRoutes = ["logs", "settings"].flatMap((route) => routeElements(route));
-  const routes = [...systemOnly, ...mediaOnly, ...infrastructureOnly, ...sharedRoutes];
-  const workspaceButtons = ["system", "media", "infrastructure"].flatMap((workspace) => Array.from({ length: 2 }, () => {
+  const routes = [...systemOnly, ...mediaOnly, ...infrastructureOnly, ...securityOnly, ...sharedRoutes];
+  const workspaceButtons = ["system", "media", "infrastructure", "security"].flatMap((workspace) => Array.from({ length: 2 }, () => {
     const element = new FakeElement();
     element.dataset.action = "switch-workspace";
     element.dataset.workspace = workspace;
@@ -249,6 +250,7 @@ function installFakeBrowser(fetchHandler, suffix) {
       if (selector === ".workspace-media-only") return mediaOnly;
       if (selector === ".workspace-infrastructure-only") return infrastructureOnly;
       if (selector === ".workspace-system-only") return systemOnly;
+      if (selector === ".workspace-security-only") return securityOnly;
       if (selector === "[data-infrastructure-incident-count]") return infrastructureIncidentCounts;
       return [];
     }
@@ -371,6 +373,7 @@ function installFakeBrowser(fetchHandler, suffix) {
     sidebarToggle,
     mediaOnly,
     systemOnly,
+    securityOnly,
     infrastructureOnly,
     infrastructureGlobalNav,
     proxmoxNav,
@@ -1114,8 +1117,11 @@ async function emptyStateLayoutContract() {
     assert.equal((documentMarkup.match(new RegExp(`class="[^"]*workspace-media-only[^"]*"[^>]+data-route="${route}"`, "gu")) || []).length, 2, `${route} must appear only in the desktop and mobile Media navigation`);
   }
   assert.equal((documentMarkup.match(/data-route="home"/gu) || []).length, 0, "legacy Media Home must remain a route alias rather than a duplicate navigation entry");
-  assert.equal((documentMarkup.match(/data-route="overview"/gu) || []).length, 4, "both workspaces must expose Overview in desktop and mobile navigation");
-  assert.equal((documentMarkup.match(/data-route="overview"[^>]*>[\s\S]*?<span>Overview<\/span>/gu) || []).length, 4, "Overview must use the same visible label in both workspaces");
+  assert.equal((documentMarkup.match(/data-route="overview"/gu) || []).length, 6, "Media, Infrastructure and Security must expose Overview in desktop and mobile navigation");
+  assert.equal((documentMarkup.match(/data-route="overview"[^>]*>[\s\S]*?<span>Overview<\/span>/gu) || []).length, 6, "Overview must use the same visible label in every workspace");
+  for (const route of ["overview", "in-depth"]) {
+    assert.equal((documentMarkup.match(new RegExp(`class="[^"]*workspace-security-only[^"]*"[^>]+data-route="${route}"`, "gu")) || []).length, 2, `${route} must appear in the desktop and mobile Security navigation`);
+  }
   for (const route of ["overview", "connectors", "proxmox", "workloads", "portainer", "incidents"]) {
     assert.equal((documentMarkup.match(new RegExp(`class="[^"]*workspace-infrastructure-only[^"]*"[^>]+data-route="${route}"`, "gu")) || []).length, 2, `${route} must appear only in the desktop and mobile Infrastructure navigation`);
   }
@@ -3409,6 +3415,28 @@ async function infrastructureWorkspaceContract() {
     if (path === "/api/v2/actions/proxmox/workload" && method === "POST") {
       return jsonResponse({ ok: true, provider: "proxmox", operation: "start" });
     }
+    if (path === "/api/v2/security/plan") {
+      return jsonResponse({
+        available: true,
+        reason: null,
+        fetchedAt: Date.now(),
+        lastGoodAt: Date.now(),
+        engine: {
+          computedAt: Date.now() - 120_000,
+          stale: false,
+          posture: { state: "scored", confirmed: 81, pessimistic: 70, incompleteReasons: [] },
+          counts: { "fix-now": 1, "this-week": 0, routine: 0, waiting: 0 },
+          items: [{ id: "00000000000000a1", kind: "packages", tier: 1, effort: "quick", target: { assetKey: "k", assetName: "<b>caddy</b>" }, action: "update system packages", why: "attackers are using this", counts: { findings: 3, flaws: 3, packages: 1, kev: 1, kevUnknown: 0, likely: 0, fixUnknown: 0 }, kevCves: ["CVE-2026-0001"], evidenceAt: 1, state: "open" }],
+          waiting: [],
+          sinceLastWeek: { new: [], escalated: [], resolved: [] }
+        },
+        marks: {},
+        alerts: { off: true }
+      });
+    }
+    if (path === "/api/v2/security/holds") {
+      return jsonResponse({ available: true, reason: null, fetchedAt: Date.now(), lastGoodAt: Date.now(), engine: { items: [] } });
+    }
     return jsonResponse({ code: "NOT_FOUND", message: "Unexpected test route." }, 404);
   }, "infrastructure-workspace");
 
@@ -3439,10 +3467,33 @@ async function infrastructureWorkspaceContract() {
   assert.equal(environment.monitorNodes.mediaSummary.hidden, true);
   assert.equal(environment.monitorNodes.infrastructureSummary.hidden, true);
 
+  const securityRoot = new FakeElement();
+  environment.main.registerSelector("[data-security-root]", securityRoot);
+  const intervalsBeforeSecurity = environment.intervalCallbacks.length;
+  const securitySwitch = environment.workspaceButtons.find((button) => button.dataset.workspace === "security");
+  securitySwitch.closest = (selector) => selector === "[data-action]" ? securitySwitch : null;
+  await environment.dispatchDocument("click", { target: securitySwitch });
+  await waitFor(() => environment.main.innerHTML.includes("data-security-root"), "Security workspace");
+  assert.equal(environment.location.hash, "#/overview");
+  assert.equal(environment.localStorageValues.get("helmsman.workspace"), "security");
+  assert.equal(environment.elements.get("#page-eyebrow").textContent, "Security");
+  assert.ok(environment.securityOnly.every((element) => !element.hidden), "Security navigation must be visible in its workspace");
+  assert.ok(environment.mediaOnly.every((element) => element.hidden), "Media navigation must hide in Security");
+  assert.ok(environment.systemOnly.every((element) => element.hidden), "combined Overview navigation must hide in Security");
+  await waitFor(() => securityRoot.innerHTML.includes("1 to fix now"), "Security plan render");
+  assert.match(securityRoot.innerHTML, /Posture: scored 81 \(worst case 70\)/u);
+  assert.match(securityRoot.innerHTML, /&lt;b&gt;caddy&lt;\/b&gt;/u, "engine text must be escaped in the Security workspace");
+  assert.match(securityRoot.innerHTML, /Alerts are off/u);
+  assert.ok(environment.requestLog.some(({ path }) => path === "/api/v2/security/holds"), "the Security Overview must read the holds");
+
   const mediaWorkspaceSwitch = environment.workspaceButtons.find((button) => button.dataset.workspace === "media");
   mediaWorkspaceSwitch.closest = (selector) => selector === "[data-action]" ? mediaWorkspaceSwitch : null;
   await environment.dispatchDocument("click", { target: mediaWorkspaceSwitch });
   await waitFor(() => environment.location.hash === "#/overview", "Media Overview return");
+  assert.equal(environment.intervalCallbacks.length, intervalsBeforeSecurity + 1, "the Security workspace schedules exactly one plan poll");
+  // The fake clearInterval is a no-op; drop the Security poll the workspace
+  // switch cleared so later steps still drive the monitor poll.
+  environment.intervalCallbacks.splice(intervalsBeforeSecurity);
 
   environment.sidebarToggle.closest = (selector) => selector === "[data-action]" ? environment.sidebarToggle : null;
   assert.equal(environment.elements.get("#app").classList.contains("is-sidebar-collapsed"), false);

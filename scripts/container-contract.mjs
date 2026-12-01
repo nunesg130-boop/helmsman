@@ -145,6 +145,8 @@ const requiredFiles = [
   "src/ui/manual-markdown.js",
   "src/ui/network-map.js",
   "src/ui/network-map.css",
+  "src/ui/security.js",
+  "src/ui/security.css",
   "src/ui/launchpad.css",
   "src/ui/launchpad.js",
   "src/ui/launchpad-grid.js",
@@ -249,7 +251,7 @@ if (existsSync(join(root, "Dockerfile"))) {
     "COPY --chown=0:0 src/app-v5.js ./src/app-v5.js",
     "COPY --chown=0:0 src/theme-boot.js ./src/theme-boot.js",
     "COPY --chown=0:0 src/ui/operations-views.js src/ui/manual-markdown.js src/ui/network-map.js src/ui/launchpad.js src/ui/launchpad-grid.js src/ui/launchpad-managed.js src/ui/launchpad-editor.js src/ui/launchpad.css src/ui/operations.css src/ui/control.css src/ui/logging.css src/ui/retro.css src/ui/obsidian-glass.css src/ui/network-map.css src/ui/selftest.css src/ui/agent-helper-3d.js ./src/ui/",
-    "COPY --chown=0:0 src/ui/themes.css src/ui/theme-glass-dark.css src/ui/theme-glass-light.css src/ui/glass-motion.js ./src/ui/",
+    "COPY --chown=0:0 src/ui/themes.css src/ui/theme-glass-dark.css src/ui/theme-glass-light.css src/ui/glass-motion.js src/ui/security.js src/ui/security.css ./src/ui/",
     "COPY --chown=0:0 src/vendor/three-helmy.js src/vendor/three-LICENSE.txt ./src/vendor/",
     "COPY --chown=0:0 server ./server",
     "COPY --chown=0:0 package.json ./package.json",
@@ -764,12 +766,14 @@ if (existsSync(join(root, ".dockerignore"))) {
     "!src/ui/operations-views.js",
     "!src/ui/manual-markdown.js",
     "!src/ui/network-map.js",
+    "!src/ui/security.js",
     "!src/ui/operations.css",
     "!src/ui/control.css",
     "!src/ui/logging.css",
     "!src/ui/retro.css",
     "!src/ui/obsidian-glass.css",
     "!src/ui/network-map.css",
+    "!src/ui/security.css",
     "!src/ui/launchpad.css",
     "!src/ui/launchpad.js",
     "!src/ui/launchpad-grid.js",
@@ -960,15 +964,17 @@ if (existsSync(join(root, "index.html"))) {
     /data-action="switch-workspace"\s+data-workspace="system"/u.test(shell)
       && /data-action="switch-workspace"\s+data-workspace="media"/u.test(shell)
       && /data-action="switch-workspace"\s+data-workspace="infrastructure"/u.test(shell)
+      && (shell.match(/data-action="switch-workspace"\s+data-workspace="security"/gu) || []).length === 2
+      && /<link\s+rel="stylesheet"\s+href="[.]\/src\/ui\/security[.]css"\s*\/?>/u.test(shell)
       && /aria-pressed="true"/u.test(shell)
       && /aria-pressed="false"/u.test(shell),
-    "desktop and compact navigation expose semantic Overview, Media, and Infrastructure workspace controls"
+    "desktop and compact navigation expose semantic Overview, Media, Infrastructure, and Security workspace controls"
   );
   const workspaceRouteCount = (workspace, route) => (
     shell.match(new RegExp(`<a[^>]*class="[^"]*workspace-${workspace}-only[^"]*"[^>]*data-route="${route}"[^>]*>`, "gu")) || []
   ).length;
   const sharedRouteCount = (route) => (
-    shell.match(new RegExp(`<a(?=[^>]*data-route="${route}")(?![^>]*workspace-(?:system|media|infrastructure)-only)[^>]*>`, "gu")) || []
+    shell.match(new RegExp(`<a(?=[^>]*data-route="${route}")(?![^>]*workspace-(?:system|media|infrastructure|security)-only)[^>]*>`, "gu")) || []
   ).length;
   const serviceRouteCount = (route, service) => (
     shell.match(new RegExp(`<a(?=[^>]*data-route="${route}")(?=[^>]*data-service-nav="${service}")[^>]*>`, "gu")) || []
@@ -983,9 +989,10 @@ if (existsSync(join(root, "index.html"))) {
       && serviceRouteCount("workloads", "proxmox") === 2
       && serviceRouteCount("portainer", "portainer") === 2
       && workspaceRouteCount("system", "system") === 2
+      && ["overview", "in-depth"].every((route) => workspaceRouteCount("security", route) === 2)
       && ["logs", "settings"].every((route) => sharedRouteCount(route) === 2)
       && /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/u.test(shellStyles),
-    "desktop and mobile navigation expose all three workspaces, gated infrastructure routes, and shared routes"
+    "desktop and mobile navigation expose all four workspaces, gated infrastructure routes, and shared routes"
   );
   record(
     /data-action="toggle-sidebar"[^>]+aria-controls="sidebar-navigation"[^>]+aria-expanded="true"/u.test(shell)
