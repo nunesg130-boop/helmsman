@@ -1,15 +1,24 @@
 import http from "node:http";
 import https from "node:https";
-import tls from "node:tls";
-import { createHash, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 
 import { authorizeLokiRoute } from "./loki.mjs";
 import { anySignal } from "./abort-signals.mjs";
+import {
+  SHA256_FINGERPRINT,
+  appendTargetPath,
+  discardResponse,
+  guardVerifiedSocket,
+  htmlResponse,
+  openPinnedSocket,
+  pinnedLookup,
+  readBoundedBody,
+  useVerifiedSocket,
+  validatedTargetResolution
+} from "./pinned-transport.mjs";
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_TIMEOUT_MS = 15_000;
-const SHA256_FINGERPRINT = /^[a-f0-9]{64}$/u;
 const TENANT_ID = /^[A-Za-z0-9!._*'()-]{1,150}$/u;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/u;
 const TLS_TRUST_ERRORS = new Set([
@@ -88,50 +97,10 @@ function reauthorizeRoute(route) {
   return authorized;
 }
 
-function normalizedHostname(value) {
-  if (typeof value !== "string") return null;
-  const unwrapped = value.startsWith("[") && value.endsWith("]")
-    ? value.slice(1, -1)
-    : value;
-  return unwrapped.toLowerCase();
-}
-
 function validateTargetResolution(targetResolution) {
-  const { target, pinned } = targetResolution || {};
-  if (!target || !pinned || !["http:", "https:"].includes(target.protocol)) {
-    fail(500, "INVALID_TARGET_RESOLUTION", "The resolved Loki service is invalid.");
-  }
-  const pinnedFamily = isIP(pinned.address);
-  if (!pinnedFamily || pinnedFamily !== Number(pinned.family)) {
-    fail(500, "INVALID_TARGET_RESOLUTION", "The resolved Loki service is invalid.");
-  }
-
-  let parsed;
-  try {
-    parsed = new URL(target.url);
-  } catch {
-    fail(500, "INVALID_TARGET_RESOLUTION", "The resolved Loki service is invalid.");
-  }
-  const parsedPort = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
-  const parsedBasePath = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/u, "");
-  if (parsed.protocol !== target.protocol
-    || parsed.username
-    || parsed.password
-    || parsed.search
-    || parsed.hash
-    || normalizedHostname(parsed.hostname) !== normalizedHostname(target.hostname)
-    || parsedPort !== Number(target.port)
-    || parsedBasePath !== target.basePath
-    || parsed.host !== target.authority
-    || typeof target.basePath !== "string"
-    || target.basePath.length > 512
-    || (target.basePath && !target.basePath.startsWith("/"))
-    || /[\u0000-\u0020\u007f-\u009f\\]/u.test(target.basePath)
-    || typeof target.authority !== "string"
-    || /[\u0000-\u0020\u007f-\u009f/@?#\\]/u.test(target.authority)) {
-    fail(500, "INVALID_TARGET_RESOLUTION", "The resolved Loki service is invalid.");
-  }
-  return { target, pinned };
+  const resolved = validatedTargetResolution(targetResolution);
+  if (!resolved) fail(500, "INVALID_TARGET_RESOLUTION", "The resolved Loki service is invalid.");
+  return resolved;
 }
 
 function validateConnectionSecurity(target, authMode, tlsMode, certificateFingerprint) {
@@ -239,92 +208,13 @@ function transportError(error) {
   return new LokiTransportError(502, "UPSTREAM_UNREACHABLE", "The configured Loki service could not be reached.");
 }
 
-function pinnedLookup(address, family) {
-  return (_hostname, options, callback) => {
-    if (options?.all) callback(null, [{ address, family }]);
-    else callback(null, address, family);
-  };
-}
-
-function appendTargetPath(target, upstreamPathAndQuery) {
-  return `${target.basePath}${upstreamPathAndQuery}` || "/";
-}
-
-function clearChunks(chunks) {
-  for (const chunk of chunks) {
-    if (Buffer.isBuffer(chunk)) chunk.fill(0);
-  }
-  chunks.length = 0;
-}
-
-function discardResponse(response) {
-  response.on("data", (chunk) => {
-    if (Buffer.isBuffer(chunk)) chunk.fill(0);
-  });
-  response.resume();
-}
-
-function htmlResponse(contentType, body) {
-  if (contentType === "text/html" || contentType === "application/xhtml+xml") return true;
-  const prefix = body.subarray(0, Math.min(body.length, 512)).toString("utf8").trimStart().toLowerCase();
-  return prefix.startsWith("<!doctype html")
-    || prefix.startsWith("<html")
-    || prefix.startsWith("<head")
-    || prefix.startsWith("<body");
-}
-
-async function openPinnedSocket({ target, pinned, fingerprint, signal }) {
-  const expected = Buffer.from(fingerprint, "hex");
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const socket = tls.connect({
-      host: pinned.address,
-      port: target.port,
-      family: pinned.family,
-      servername: isIP(target.hostname) ? undefined : target.hostname,
-      rejectUnauthorized: false,
-      ALPNProtocols: ["http/1.1"]
-    });
-    const cleanup = () => signal?.removeEventListener("abort", onAbort);
-    const finishReject = (error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      socket.destroy();
-      reject(transportError(error));
-    };
-    const onAbort = () => finishReject(new LokiTransportError(502, "UPSTREAM_TIMEOUT", "The Loki request timed out."));
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    signal?.addEventListener("abort", onAbort, { once: true });
-    socket.once("error", finishReject);
-    socket.once("secureConnect", () => {
-      if (settled) return;
-      const certificate = socket.getPeerCertificate(true);
-      if (!certificate || !Buffer.isBuffer(certificate.raw) || certificate.raw.length < 1) {
-        finishReject(new LokiTransportError(502, "TLS_CERTIFICATE_INVALID", "Loki did not present a usable TLS certificate."));
-        return;
-      }
-      const actual = createHash("sha256").update(certificate.raw).digest();
-      if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) {
-        finishReject(new LokiTransportError(502, "TLS_PIN_MISMATCH", "The Loki certificate fingerprint did not match the configured pin."));
-        return;
-      }
-      const validFrom = Date.parse(certificate.valid_from);
-      const validTo = Date.parse(certificate.valid_to);
-      const now = Date.now();
-      if (!Number.isFinite(validFrom) || !Number.isFinite(validTo) || now < validFrom || now > validTo) {
-        finishReject(new LokiTransportError(502, "TLS_CERTIFICATE_INVALID", "The pinned Loki certificate is outside its validity period."));
-        return;
-      }
-      settled = true;
-      cleanup();
-      resolve(socket);
-    });
-  });
-}
+const PINNED_SOCKET_ERRORS = Object.freeze({
+  timeout: () => new LokiTransportError(502, "UPSTREAM_TIMEOUT", "The Loki request timed out."),
+  certificateMissing: () => new LokiTransportError(502, "TLS_CERTIFICATE_INVALID", "Loki did not present a usable TLS certificate."),
+  pinMismatch: () => new LokiTransportError(502, "TLS_PIN_MISMATCH", "The Loki certificate fingerprint did not match the configured pin."),
+  outsideValidity: () => new LokiTransportError(502, "TLS_CERTIFICATE_INVALID", "The pinned Loki certificate is outside its validity period."),
+  wrap: transportError
+});
 
 /**
  * Dispatches one already-authorized, read-only Loki API request. The transport
@@ -359,7 +249,7 @@ export async function performLokiUpstreamRequest({
 
   let verifiedSocket = null;
   if (tlsMode === "pinned") {
-    verifiedSocket = await openPinnedSocket({ target, pinned, fingerprint, signal });
+    verifiedSocket = await openPinnedSocket({ target, pinned, fingerprint, signal, errors: PINNED_SOCKET_ERRORS });
   }
 
   let authorization;
@@ -392,13 +282,7 @@ export async function performLokiUpstreamRequest({
     signal
   };
   if (verifiedSocket) {
-    // Node ignores createConnection when an agent is set, and agent: false
-      // makes a fresh agent, which would open a second, unpinned connection
-      // and leave this verified one open forever. Without an agent the
-      // request is sent over exactly this socket.
-      delete requestOptions.agent;
-      requestOptions.createConnection = () => verifiedSocket;
-    requestOptions.rejectUnauthorized = false;
+    useVerifiedSocket(requestOptions, verifiedSocket);
   } else {
     requestOptions.lookup = pinnedLookup(pinned.address, pinned.family);
     requestOptions.family = pinned.family;
@@ -411,11 +295,9 @@ export async function performLokiUpstreamRequest({
   const transport = target.protocol === "https:" ? https : http;
   return new Promise((resolve, reject) => {
     let settled = false;
-    const chunks = [];
     const finishReject = (error) => {
       if (settled) return;
       settled = true;
-      clearChunks(chunks);
       reject(transportError(error));
     };
     const upstream = transport.request(requestOptions, (upstreamResponse) => {
@@ -437,38 +319,15 @@ export async function performLokiUpstreamRequest({
         finishReject(new LokiTransportError(502, "UPSTREAM_CONTENT_REJECTED", "Loki returned a compressed response."));
         return;
       }
-      const rawLength = upstreamResponse.headers["content-length"];
-      if (rawLength !== undefined
-        && (!/^\d+$/u.test(String(rawLength)) || Number(rawLength) > maximum)) {
-        discardResponse(upstreamResponse);
-        finishReject(new LokiTransportError(502, "UPSTREAM_RESPONSE_TOO_LARGE", "The Loki response exceeded its safety limit."));
-        return;
-      }
-      let total = 0;
-      upstreamResponse.on("data", (chunk) => {
+      readBoundedBody(upstreamResponse, maximum).then((body) => {
         if (settled) {
-          if (Buffer.isBuffer(chunk)) chunk.fill(0);
+          body.fill(0);
           return;
         }
-        total += chunk.length;
-        if (total > maximum) {
-          upstreamResponse.destroy();
-          finishReject(new LokiTransportError(502, "UPSTREAM_RESPONSE_TOO_LARGE", "The Loki response exceeded its safety limit."));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      upstreamResponse.on("error", () => {
-        finishReject(new LokiTransportError(502, "UPSTREAM_RESPONSE_FAILED", "The Loki response ended unexpectedly."));
-      });
-      upstreamResponse.on("end", () => {
-        if (settled) return;
         const contentType = String(upstreamResponse.headers["content-type"] || "application/octet-stream")
           .split(";", 1)[0]
           .trim()
           .toLowerCase();
-        const body = Buffer.concat(chunks, total);
-        chunks.length = 0;
         if (htmlResponse(contentType, body)) {
           body.fill(0);
           finishReject(new LokiTransportError(502, "UPSTREAM_CONTENT_REJECTED", "Loki returned HTML instead of an API response."));
@@ -476,19 +335,17 @@ export async function performLokiUpstreamRequest({
         }
         settled = true;
         resolve({ status, body, contentType });
+      }, (failure) => {
+        finishReject(failure.reason === "too-large"
+          ? new LokiTransportError(502, "UPSTREAM_RESPONSE_TOO_LARGE", "The Loki response exceeded its safety limit.")
+          : new LokiTransportError(502, "UPSTREAM_RESPONSE_FAILED", "The Loki response ended unexpectedly."));
       });
     });
     upstream.on("error", finishReject);
     if (verifiedSocket) {
-      // Fail closed if the request is ever sent over any other connection,
-      // and close the pinned connection once the exchange is over.
-      upstream.once("socket", (socket) => {
-        if (socket === verifiedSocket) return;
-        socket.destroy();
-        upstream.destroy();
+      guardVerifiedSocket(upstream, verifiedSocket, () => {
         finishReject(new LokiTransportError(502, "TLS_PIN_NOT_APPLIED", "The request did not use the pinned connection."));
       });
-      upstream.once("close", () => verifiedSocket.destroy());
     }
     upstream.end();
   });
