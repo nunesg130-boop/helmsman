@@ -4419,16 +4419,17 @@ export async function createControlPlane(options) {
   // only in their own field. A response that is not current engine evidence
   // (engine unavailable, even with a last good body) reconciles against
   // nothing, so no mark confirms or lapses on old data.
+  // `marks` is null when the marks are unknown (store unavailable or failed),
+  // never an empty list that would read as "nothing marked".
   function withSecurityMarks(result) {
-    if (!securityMarkStore) return { ...result, marks: {} };
+    if (!securityMarkStore) return { ...result, marks: null };
     const current = result.available === true && result.engine ? result.engine : null;
-    let views;
     try {
-      views = securityMarkStore.reconcile(current, Date.now());
-    } catch {
-      views = new Map();
+      return { ...result, marks: Object.fromEntries(securityMarkStore.reconcile(current, Date.now())) };
+    } catch (error) {
+      log(`Helmsman could not reconcile security done-marks: ${error?.code || error?.name || "error"}.`);
+      return { ...result, marks: null };
     }
-    return { ...result, marks: Object.fromEntries(views) };
   }
 
   // POST /api/v2/security/marks { itemId, evidenceAt } marks a current plan

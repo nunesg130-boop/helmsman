@@ -72,7 +72,11 @@ async function withStore(run, { now = START } = {}) {
   const clock = { now };
   try {
     const store = await createSecurityMarkStore({ dataDir, clock: () => clock.now });
-    await run({ store, dataDir, clock });
+    try {
+      await run({ store, dataDir, clock });
+    } finally {
+      await store.flush();
+    }
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
@@ -137,6 +141,14 @@ test("updated-upstream: an image-pull item whose digest changed is still flagged
   await withStore(async ({ store }) => {
     const target = { ...item().target, container: "jellyfin", imageRef: "jellyfin/jellyfin:latest", digest: "sha256:old" };
     await store.add(ID, EVIDENCE, { kind: "image-pull", digest: "sha256:old" });
+    // The kind recorded at mark time decides, not a later reclassification.
+    await store.add("1111111111111111", EVIDENCE, { kind: "host-packages", digest: "sha256:old" });
+    const reclassified = item({ id: "1111111111111111", kind: "image-pull", target: { ...target, digest: "sha256:new" }, evidenceAt: EVIDENCE + HOUR });
+    assert.equal(view(store.reconcile(plan({ items: [reclassified] }), START + HOUR), "1111111111111111").state, "contradicted");
+    // With no kind recorded, the current kind is used.
+    await store.add("2222222222222222", EVIDENCE, { kind: null, digest: "sha256:old" });
+    const unrecorded = item({ id: "2222222222222222", kind: "image-pull", target: { ...target, digest: "sha256:new" }, evidenceAt: EVIDENCE + HOUR });
+    assert.equal(view(store.reconcile(plan({ items: [unrecorded] }), START + HOUR), "2222222222222222").state, "updated-upstream");
     const pulled = item({ kind: "image-pull", target: { ...target, digest: "sha256:new" }, evidenceAt: EVIDENCE + HOUR });
     assert.deepEqual(view(store.reconcile(plan({ items: [pulled] }), START + HOUR)), {
       state: "updated-upstream",
@@ -153,32 +165,56 @@ test("updated-upstream: an image-pull item whose digest changed is still flagged
   });
 });
 
-test("lapsed: two days with no newer evidence; shown once, then the mark is dropped", async () => {
+test("lapsed: two days with no newer evidence; shown for 24 hours, then the mark is dropped", async () => {
+  const LAPSE = SECURITY_MARK_LIMITS.lapseMs;
   await withStore(async ({ store }) => {
     await store.add(ID, EVIDENCE);
-    assert.equal(SECURITY_MARK_LIMITS.lapseMs, 172_800_000);
-    assert.equal(view(store.reconcile(plan(), START + SECURITY_MARK_LIMITS.lapseMs - 1)).state, "waiting");
-    const lapsed = store.reconcile(plan(), START + SECURITY_MARK_LIMITS.lapseMs);
-    assert.deepEqual(view(lapsed), {
-      state: "lapsed",
-      markedAt: new Date(START).toISOString(),
-      message: "No scan confirmed this"
-    });
-    assert.equal(store.reconcile(plan(), START + SECURITY_MARK_LIMITS.lapseMs + 1).has(ID), false);
+    assert.equal(LAPSE, 172_800_000);
+    assert.equal(view(store.reconcile(plan(), START + LAPSE - 1)).state, "waiting");
+    const expected = { state: "lapsed", markedAt: new Date(START).toISOString(), message: "No scan confirmed this" };
+    // Repeatable: two consecutive reads with the same plan and clock agree.
+    assert.deepEqual(view(store.reconcile(plan(), START + LAPSE)), expected);
+    assert.deepEqual(view(store.reconcile(plan(), START + LAPSE)), expected);
+    // Still shown up to 24 hours after it lapsed, whatever the plan says.
+    assert.deepEqual(view(store.reconcile(null, START + LAPSE + DAY - 1)), expected);
+    assert.deepEqual(view(store.reconcile(plan(), START + LAPSE + DAY - 1)), expected);
+    assert.equal(store.reconcile(plan(), START + LAPSE + DAY).has(ID), false);
     await store.flush();
     assert.equal(store.size(), 0);
   });
+  await withStore(async ({ store }) => {
+    await store.add(ID, EVIDENCE);
+    assert.equal(view(store.reconcile(plan(), START + LAPSE)).state, "lapsed");
+    // The owner dismisses it early with the ordinary unmark.
+    assert.equal(await store.remove(ID), true);
+    assert.equal(store.reconcile(plan(), START + LAPSE + 1).has(ID), false);
+  });
 });
 
-test("other: resolved with another resolution shows that resolution once, then the mark is dropped", async () => {
+test("other: another resolution shows its text for 24 hours, then the mark is dropped", async () => {
   for (const resolution of ["accepted", "excluded", "no longer running", "machine removed", "reclassified", "no longer applies"]) {
     await withStore(async ({ store }) => {
       await store.add(ID, EVIDENCE);
-      const marks = store.reconcile(plan({ items: [], resolved: [resolvedItem(resolution)] }), START + HOUR);
-      assert.deepEqual(view(marks), { state: "other", markedAt: new Date(START).toISOString(), message: resolution });
-      assert.equal(store.reconcile(plan({ items: [], resolved: [resolvedItem(resolution)] }), START + 2 * HOUR).has(ID), false);
+      const resolvedPlan = plan({ items: [], resolved: [resolvedItem(resolution)] });
+      const expected = { state: "other", markedAt: new Date(START).toISOString(), message: resolution };
+      assert.deepEqual(view(store.reconcile(resolvedPlan, START + HOUR)), expected);
+      assert.deepEqual(view(store.reconcile(resolvedPlan, START + HOUR)), expected);
+      // Kept with its text even once the resolution leaves sinceLastWeek.
+      assert.deepEqual(view(store.reconcile(plan({ items: [] }), START + HOUR + DAY - 1)), expected);
+      assert.equal(store.reconcile(resolvedPlan, START + HOUR + DAY).has(ID), false);
     });
   }
+  await withStore(async ({ store, dataDir }) => {
+    await store.add(ID, EVIDENCE);
+    store.reconcile(plan({ items: [], resolved: [resolvedItem("accepted")] }), START + HOUR);
+    await store.flush();
+    // The text survives a restart.
+    const reloaded = await createSecurityMarkStore({ dataDir, clock: () => START + 2 * HOUR });
+    assert.equal(view(reloaded.reconcile(null, START + 2 * HOUR)).message, "accepted");
+    // The owner dismisses it early.
+    assert.equal(await reloaded.remove(ID), true);
+    assert.equal(reloaded.reconcile(plan(), START + 3 * HOUR).has(ID), false);
+  });
 });
 
 // --- Controller rulings -----------------------------------------------------
@@ -189,6 +225,7 @@ test("absent from the plan and not resolved: the mark keeps waiting, never guess
     assert.equal(view(store.reconcile(plan({ items: [] }), START + HOUR)).state, "waiting");
     // A truncated plan cannot show absence either.
     assert.equal(view(store.reconcile(plan({ items: [], truncated: true }), START + 2 * HOUR)).state, "waiting");
+    assert.equal(view(store.reconcile(plan({ items: [], truncated: true }), START + 3 * DAY)).state, "waiting");
     // A resolution from before the owner's mark is not evidence for it.
     const old = plan({ items: [], resolved: [resolvedItem("fixed", { resolvedAt: EVIDENCE - HOUR })] });
     assert.equal(view(store.reconcile(old, START + 3 * HOUR)).state, "waiting");
@@ -217,6 +254,79 @@ test("engine unavailable: marks keep their last state; the lapse is evaluated wh
     // Evidence returns with nothing newer: the clock already ran out.
     assert.equal(view(store.reconcile(plan(), START + 3 * DAY + 1)).state, "lapsed");
   });
+});
+
+test("a stale engine plan is no evidence for lapsing; a fresh plan afterwards is", async () => {
+  await withStore(async ({ store }) => {
+    await store.add(ID, EVIDENCE);
+    const stale = { ...plan(), stale: true };
+    for (const day of [1, 2, 3]) {
+      assert.equal(view(store.reconcile(stale, START + day * DAY)).state, "waiting", `day ${day}`);
+    }
+    assert.equal(view(store.reconcile({ ...plan({ items: [] }), stale: true }, START + 3 * DAY)).state, "waiting");
+    // Contradictions and resolutions in a stale plan still count.
+    await store.add(OTHER_ID, EVIDENCE);
+    const staleContradiction = { ...plan({ items: [item(), item({ id: OTHER_ID, evidenceAt: EVIDENCE + HOUR })] }), stale: true };
+    assert.equal(view(store.reconcile(staleContradiction, START + 3 * DAY), OTHER_ID).state, "contradicted");
+    // Fresh plan: the lapse is evaluated then.
+    assert.equal(view(store.reconcile(plan(), START + 3 * DAY + 1)).state, "lapsed");
+  });
+  await withStore(async ({ store }) => {
+    await store.add(ID, EVIDENCE);
+    const staleFixed = { ...plan({ items: [], resolved: [resolvedItem("fixed")] }), stale: true };
+    assert.equal(view(store.reconcile(staleFixed, START + 3 * DAY)).state, "confirmed");
+  });
+});
+
+test("a contradicted mark whose item stays gone and unresolved for two days lapses", async () => {
+  const LAPSE = SECURITY_MARK_LIMITS.lapseMs;
+  await withStore(async ({ store }) => {
+    await store.add(ID, EVIDENCE);
+    assert.equal(view(store.reconcile(plan({ items: [item({ evidenceAt: EVIDENCE + HOUR })] }), START + HOUR)).state, "contradicted");
+    // Gone from the plan with no resolution: the clock starts now.
+    const gone = START + 2 * HOUR;
+    assert.equal(view(store.reconcile(plan({ items: [] }), gone)).state, "contradicted");
+    // Neither truncation nor the engine being unavailable moves it.
+    assert.equal(view(store.reconcile(plan({ items: [], truncated: true }), gone + LAPSE)).state, "contradicted");
+    assert.equal(view(store.reconcile(null, gone + LAPSE)).state, "contradicted");
+    assert.equal(view(store.reconcile({ ...plan({ items: [] }), stale: true }, gone + LAPSE)).state, "contradicted");
+    assert.equal(view(store.reconcile(plan({ items: [] }), gone + LAPSE - 1)).state, "contradicted");
+    assert.equal(view(store.reconcile(plan({ items: [] }), gone + LAPSE)).state, "lapsed");
+  });
+  await withStore(async ({ store }) => {
+    await store.add(ID, EVIDENCE);
+    store.reconcile(plan({ items: [item({ evidenceAt: EVIDENCE + HOUR })] }), START + HOUR);
+    store.reconcile(plan({ items: [] }), START + 2 * HOUR);
+    // It comes back: the absence clock resets.
+    store.reconcile(plan({ items: [item({ evidenceAt: EVIDENCE + HOUR })] }), START + 3 * HOUR);
+    assert.equal(view(store.reconcile(plan({ items: [] }), START + 2 * HOUR + LAPSE)).state, "contradicted");
+    // Present (unchanged) for longer than two days: still contradicted.
+    assert.equal(view(store.reconcile(plan({ items: [item({ evidenceAt: EVIDENCE + HOUR })] }), START + 10 * DAY)).state, "contradicted");
+  });
+});
+
+test("background write failures are logged, not swallowed", async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "helmsman-marks-"));
+  const logged = [];
+  let failing = false;
+  try {
+    const store = await createSecurityMarkStore({
+      dataDir,
+      guard: async () => {
+        if (failing) throw Object.assign(new Error("read-only"), { code: "EROFS" });
+      },
+      log: (message) => logged.push(message)
+    });
+    await store.add(ID, EVIDENCE);
+    failing = true;
+    store.reconcile(plan({ items: [item({ evidenceAt: EVIDENCE + HOUR })] }), START + HOUR);
+    await store.flush();
+    assert.equal(logged.length, 1);
+    assert.match(logged[0], /security done-marks/u);
+    assert.match(logged[0], /EROFS/u);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });
 
 // --- Brief's extra tests ----------------------------------------------------
@@ -384,17 +494,18 @@ function claimWithHeaders(port, origin, setupToken) {
   });
 }
 
-async function startWithOwner(read) {
+async function startWithOwner(read, { marksStore, log } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "helmsman-marks-control-"));
   const store = new StateStore(root);
   await store.initialize();
   const setupToken = await store.rotateUnclaimedSetupToken();
-  const marks = await createSecurityMarkStore({ dataDir: root });
+  const marks = marksStore || await createSecurityMarkStore({ dataDir: root });
   const controlPlane = await createControlPlane({
     stateStore: store,
     dataDir: root,
     version: "test",
     securityMarks: marks,
+    ...(log ? { log } : {}),
     securityCacheTtlMs: 0,
     lookup: async () => [{ address: "10.20.30.70", family: 4 }],
     executeSecurityRead: async (input) => read(input)
@@ -445,6 +556,7 @@ async function startWithOwner(read) {
     async stop() {
       await new Promise((resolve) => server.close(resolve));
       await controlPlane.close();
+      await marks.flush?.();
       await rm(root, { recursive: true, force: true });
     }
   };
@@ -505,6 +617,25 @@ test("marks API: CSRF required, current items only, merged into /plan as a copy"
     const removed = await request(port, `/api/v2/security/marks/${ID}`, { method: "DELETE", ...owner });
     assert.equal(removed.status, 200, JSON.stringify(removed.json));
     assert.deepEqual((await request(port, "/api/v2/security/plan", owner)).json.marks, {});
+  } finally {
+    await context.stop();
+  }
+});
+
+test("marks are null, not empty, when they cannot be reconciled; the failure is logged", async () => {
+  const logged = [];
+  const broken = {
+    add: async () => { throw new Error("unused"); },
+    remove: async () => false,
+    reconcile: () => { throw Object.assign(new Error("boom"), { code: "MARKS_BROKEN" }); }
+  };
+  const context = await startWithOwner(() => plan(), { marksStore: broken, log: (message) => logged.push(message) });
+  try {
+    const response = await request(context.port, "/api/v2/security/plan", context.owner);
+    assert.equal(response.status, 200, JSON.stringify(response.json));
+    assert.equal(response.json.available, true);
+    assert.equal(response.json.marks, null);
+    assert.ok(logged.some((message) => /security done-marks/u.test(message) && /MARKS_BROKEN/u.test(message)), JSON.stringify(logged));
   } finally {
     await context.stop();
   }

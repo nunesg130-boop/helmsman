@@ -346,7 +346,8 @@ test("no security connection configured: available:false, reason NOT_CONFIGURED"
     const authentication = await claim(context);
     const missing = await get(context, authentication, "/api/v2/security/plan");
     assert.equal(missing.status, 200, JSON.stringify(missing.json));
-    assert.deepEqual(missing.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: {} });
+    // No marks store in this harness: marks are unknown, not empty.
+    assert.deepEqual(missing.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null, marks: null });
 
     const engine = await createEngine(context, authentication, { enabled: false });
     for (const pathname of ["/api/v2/security/plan", "/api/v2/security/in-depth/machines"]) {

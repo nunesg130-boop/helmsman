@@ -1699,7 +1699,7 @@ export async function createBroker(options = {}) {
   let securityMarks = options.securityMarks || null;
   if (!securityMarks) {
     try {
-      securityMarks = await createSecurityMarkStore({ dataDir, guard: options.stateGuard });
+      securityMarks = await createSecurityMarkStore({ dataDir, guard: options.stateGuard, log });
     } catch {
       log("Helmsman done-mark storage is unavailable; security items cannot be marked done.");
     }
