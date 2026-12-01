@@ -6197,7 +6197,8 @@ async function runAgentJob(job) {
 async function askAgent(source = "page") {
   const fromHelper = source === "helper";
   const question = (fromHelper ? state.agent.helperDraft : state.agent.draft).trim().slice(0, AGENT_QUESTION_LIMIT);
-  if (!question || state.agent.asking) return;
+  // Enter in the helper skips the button, so readiness is checked here too.
+  if (!question || state.agent.asking || !agentData()?.config?.ai) return;
   const history = state.agent.chat
     .filter((message) => !message.error)
     .slice(-AGENT_CHAT_LIMIT)
@@ -13399,18 +13400,23 @@ document.addEventListener("change", (event) => {
   rerenderAgent();
   if (other) document.querySelector("#agent-ai-form input[name='modelOther']")?.focus();
 });
-// Ask stays disabled while its question box is empty.
+// Ask is usable only when the agent is ready (its question box is enabled
+// only then), no question is in flight, and there is a question to send.
+function askButtonBlocked(input) {
+  return Boolean(input.disabled || state.agent.asking || !String(input.value || "").trim());
+}
+
 function syncAskButtons() {
   for (const input of document.querySelectorAll?.("#agent-ask-input, #agent-helper-input") || []) {
     const button = input.form?.querySelector?.("[data-needs-question]");
-    if (button && !state.agent.asking) button.disabled = !String(input.value || "").trim();
+    if (button) button.disabled = askButtonBlocked(input);
   }
 }
 
 document.addEventListener("input", (event) => {
   if (!event.target?.matches?.("#agent-ask-input, #agent-helper-input")) return;
   const button = event.target.form?.querySelector("[data-needs-question]");
-  if (button && !state.agent.asking) button.disabled = !event.target.value.trim();
+  if (button) button.disabled = askButtonBlocked(event.target);
 });
 document.addEventListener("input", (event) => {
   if (!event.target?.matches?.("#agent-ai-form input[name='modelOther']")) return;
