@@ -26,6 +26,8 @@ import { MANUAL_LIMITS } from "./manual.mjs";
 import { NETWORK_MAP_LIMITS } from "./network-map.mjs";
 import { resolveLimits } from "./limits.mjs";
 import { DIAGNOSTICS_LIMITS, recentOutput } from "./diagnostics.mjs";
+import { authorizeSecurityRoute, SecurityError } from "./security.mjs";
+import { createSecurityCache, SECURITY_CACHE_TTL_MS } from "./security-cache.mjs";
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 // The largest body any route may ask for: a Self-test question file (1 MB) in JSON.
@@ -1169,6 +1171,13 @@ export async function createControlPlane(options) {
   const executeLokiRead = typeof options.executeLokiRead === "function"
     ? options.executeLokiRead
     : null;
+  const executeSecurityRead = typeof options.executeSecurityRead === "function"
+    ? options.executeSecurityRead
+    : null;
+  // Tests shorten this; the browser API otherwise keeps engine reads for 60 s.
+  const securityCacheTtlMs = Number.isSafeInteger(options.securityCacheTtlMs) && options.securityCacheTtlMs >= 0
+    ? options.securityCacheTtlMs
+    : SECURITY_CACHE_TTL_MS;
   const diagnostics = options.diagnostics && typeof options.diagnostics.settings === "function" ? options.diagnostics : null;
   const eventJournal = options.eventJournal
     && typeof options.eventJournal.query === "function"
@@ -4213,6 +4222,177 @@ export async function createControlPlane(options) {
     sendJson(response, 200, result);
   }
 
+  // ---------------------------------------------------------------------------
+  // Security engine, browser side. Fixed GET routes under /api/v2/security/
+  // map onto the engine's fixed route table; browser query parameters are
+  // validated by authorizeSecurityRoute and nothing else is forwarded. Every
+  // engine failure becomes a `reason` code next to the last good body (or
+  // null), so the browser never mistakes stale data for current.
+
+  // Codes the browser may see as `reason`. Anything else is ENGINE_ERROR.
+  const SECURITY_FAILURE_REASONS = new Set([
+    "UNREACHABLE",
+    "TLS_PIN_MISMATCH",
+    "PIN_NOT_CONFIGURED",
+    "UNAUTHORIZED",
+    "UPSTREAM_ERROR",
+    "TOO_LARGE",
+    "INVALID_TARGET",
+    "INVALID_PARAMETERS",
+    "HTTPS_REQUIRED",
+    "TARGET_NOT_ALLOWED",
+    "TARGET_ADDRESS_CHANGED",
+    "DNS_MIXED_POLICY",
+    "DNS_FAILED",
+    "BROKER_BUSY",
+    "TARGET_CHANGED",
+    "CREDENTIAL_NOT_CONFIGURED",
+    "CREDENTIAL_STORE_UNAVAILABLE"
+  ]);
+
+  function describeSecurityFailure(error) {
+    const reason = typeof error?.code === "string" && SECURITY_FAILURE_REASONS.has(error.code)
+      ? error.code
+      : "ENGINE_ERROR";
+    const status = error?.upstreamStatus;
+    return reason === "UPSTREAM_ERROR" && Number.isSafeInteger(status) && status >= 100 && status <= 599
+      ? { reason, upstreamStatus: status }
+      : { reason };
+  }
+
+  const securityCache = createSecurityCache({ ttlMs: securityCacheTtlMs, describeFailure: describeSecurityFailure });
+
+  const SECURITY_IN_DEPTH_SECTIONS = Object.freeze({
+    machines: "assets",
+    routes: "exposure",
+    images: "images",
+    unknowns: "unknowns",
+    issues: "issues",
+    vulnerabilities: "vulnerabilities"
+  });
+
+  // Maps a browser path to an engine route id and the parameters the path
+  // itself carries. Returns null for any other path under /api/v2/security/.
+  function securityBrowserRoute(pathname) {
+    if (pathname === "/api/v2/security/plan") return { routeId: "plan", pathParameters: {} };
+    if (pathname === "/api/v2/security/holds") return { routeId: "holds", pathParameters: {} };
+    const planItem = pathname.match(/^\/api\/v2\/security\/plan\/([^/]+)$/u);
+    if (planItem) return { routeId: "planItem", pathParameters: { id: planItem[1] } };
+    const section = pathname.match(/^\/api\/v2\/security\/in-depth\/([a-z]+)$/u);
+    if (section && Object.hasOwn(SECURITY_IN_DEPTH_SECTIONS, section[1])) {
+      return { routeId: SECURITY_IN_DEPTH_SECTIONS[section[1]], pathParameters: {} };
+    }
+    const machine = pathname.match(/^\/api\/v2\/security\/in-depth\/machine\/([^/]+)$/u);
+    if (machine) {
+      let key;
+      try {
+        key = decodeURIComponent(machine[1]);
+      } catch {
+        fail(400, "INVALID_PARAMETERS", "Enter a valid asset key.");
+      }
+      return { routeId: "asset", pathParameters: { key } };
+    }
+    return null;
+  }
+
+  // Query parameters as one plain record: each key at most once, and never a
+  // key the path already supplies. authorizeSecurityRoute decides the rest.
+  function securityQueryParameters(url, pathParameters) {
+    const parameters = {};
+    for (const [key, value] of url.searchParams) {
+      if (Object.hasOwn(parameters, key) || Object.hasOwn(pathParameters, key)) {
+        fail(400, "INVALID_PARAMETERS", "The security query contains a repeated or unsupported parameter.");
+      }
+      parameters[key] = value;
+    }
+    return { ...parameters, ...pathParameters };
+  }
+
+  function securityConnection() {
+    const state = stateStore.snapshot();
+    const service = Object.values(state.infrastructureServices || {})
+      .find((candidate) => candidate?.type === "security") || null;
+    return { state, service };
+  }
+
+  function unavailableSecurity(reason) {
+    return { available: false, reason, fetchedAt: null, lastGoodAt: null, engine: null };
+  }
+
+  // The shared handler for every /api/v2/security/* read.
+  async function securityRead(request, response, url, route) {
+    if (request.method !== "GET") fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
+    // Owner gate. Every signed-in session is the owner today, so a valid
+    // session is enough. When viewer accounts exist, this is the place that
+    // must also require the owner role: security findings are owner-only.
+    await authenticate(request, { requireCsrf: false });
+    const parameters = securityQueryParameters(url, route.pathParameters);
+    let authorized;
+    try {
+      authorized = authorizeSecurityRoute(route.routeId, "GET", parameters);
+    } catch (error) {
+      if (error instanceof SecurityError) fail(error.status, error.code, error.message);
+      throw error;
+    }
+    const { state, service } = securityConnection();
+    if (!service || service.enabled === false) {
+      sendJson(response, 200, unavailableSecurity("NOT_CONFIGURED"));
+      return;
+    }
+    if (!executeSecurityRead) {
+      sendJson(response, 200, unavailableSecurity("ENGINE_ERROR"));
+      return;
+    }
+    const key = `${service.id}:${service.targetRevision}:${authorized.routeId}:${authorized.path}`;
+    const result = await securityCache.get(key, async () => {
+      const startedAt = Date.now();
+      try {
+        const target = parseInfrastructureServiceUrl(service.type, service.url);
+        const targetResolution = await resolveAndAuthorizeTarget(target, state.policy, {
+          lookup,
+          approvedHostCidrs: service.approvedHostCidrs || []
+        });
+        const engine = await useInfrastructureServiceCredentials(service.id, service, (credentials) => (
+          executeSecurityRead({
+            service,
+            target,
+            targetResolution,
+            credentials,
+            routeId: authorized.routeId,
+            parameters: Object.freeze({ ...parameters })
+          })
+        ));
+        recordEvent({
+          level: "info",
+          category: "connector",
+          event: "security_read",
+          outcome: "succeeded",
+          service: "security",
+          operation: authorized.routeId,
+          targetType: "infrastructure_service",
+          targetId: service.id,
+          durationMs: Math.min(Math.max(Date.now() - startedAt, 0), 3_600_000)
+        });
+        return engine;
+      } catch (error) {
+        recordEvent({
+          level: "warn",
+          category: "connector",
+          event: "security_read",
+          outcome: "failed",
+          service: "security",
+          operation: authorized.routeId,
+          code: describeSecurityFailure(error).reason,
+          targetType: "infrastructure_service",
+          targetId: service.id,
+          durationMs: Math.min(Math.max(Date.now() - startedAt, 0), 3_600_000)
+        });
+        throw error;
+      }
+    });
+    sendJson(response, 200, result);
+  }
+
   function eventLogQuery(url) {
     const query = {};
     for (const [key, value] of url.searchParams) {
@@ -5612,6 +5792,12 @@ export async function createControlPlane(options) {
       }
       if (url.pathname === "/api/v2/infrastructure/services/test") {
         await testInfrastructureService(request, response);
+        return true;
+      }
+      if (url.pathname.startsWith("/api/v2/security/")) {
+        const securityRoute = securityBrowserRoute(url.pathname);
+        if (!securityRoute) fail(404, "NOT_FOUND", "Not found.");
+        await securityRead(request, response, url, securityRoute);
         return true;
       }
       const lokiQueryMatch = url.pathname.match(/^\/api\/v2\/logging\/loki\/([a-f0-9-]+)\/query$/u);
