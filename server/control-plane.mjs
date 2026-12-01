@@ -4319,13 +4319,19 @@ export async function createControlPlane(options) {
     return { available: false, reason, fetchedAt: null, lastGoodAt: null, engine: null };
   }
 
-  // The shared handler for every /api/v2/security/* read.
-  async function securityRead(request, response, url, route) {
-    if (request.method !== "GET") fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
+  // The shared handler for every /api/v2/security/* request, whatever the
+  // subpath: it authenticates before any routing, so an unknown or malformed
+  // path is refused with 401 to a caller without a session.
+  async function securityRead(request, response, url) {
     // Owner gate. Every signed-in session is the owner today, so a valid
     // session is enough. When viewer accounts exist, this is the place that
     // must also require the owner role: security findings are owner-only.
-    await authenticate(request, { requireCsrf: false });
+    // Like every other read, it does not need a fresh Jellyfin check, so a
+    // Jellyfin outage does not take the Security tab down with it.
+    await authenticate(request, { requireCsrf: false, requireFresh: false });
+    if (request.method !== "GET") fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
+    const route = securityBrowserRoute(url.pathname);
+    if (!route) fail(404, "NOT_FOUND", "Not found.");
     const parameters = securityQueryParameters(url, route.pathParameters);
     let authorized;
     try {
@@ -4344,6 +4350,7 @@ export async function createControlPlane(options) {
       return;
     }
     const key = `${service.id}:${service.targetRevision}:${authorized.routeId}:${authorized.path}`;
+    const pinned = authorized.routeId === "plan" || authorized.routeId === "holds";
     const result = await securityCache.get(key, async () => {
       const startedAt = Date.now();
       try {
@@ -4389,7 +4396,7 @@ export async function createControlPlane(options) {
         });
         throw error;
       }
-    });
+    }, { pinned });
     sendJson(response, 200, result);
   }
 
@@ -5795,9 +5802,7 @@ export async function createControlPlane(options) {
         return true;
       }
       if (url.pathname.startsWith("/api/v2/security/")) {
-        const securityRoute = securityBrowserRoute(url.pathname);
-        if (!securityRoute) fail(404, "NOT_FOUND", "Not found.");
-        await securityRead(request, response, url, securityRoute);
+        await securityRead(request, response, url);
         return true;
       }
       const lokiQueryMatch = url.pathname.match(/^\/api\/v2\/logging\/loki\/([a-f0-9-]+)\/query$/u);

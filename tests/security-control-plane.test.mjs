@@ -4,6 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { createBroker, createHttpServer } from "../server/broker.mjs";
 import { createControlPlane, ControlPlaneError } from "../server/control-plane.mjs";
 import { StateStore } from "../server/state.mjs";
 import { SecurityError } from "../server/security.mjs";
@@ -12,6 +14,7 @@ import { createSecurityCache } from "../server/security-cache.mjs";
 const SECURITY_TOKEN = "hs_read-only-engine-token-that-must-remain-encrypted";
 const SECURITY_PIN = "ef".repeat(32);
 const PLAN_ID = "0123456789abcdef";
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function request(port, pathname, options = {}) {
   const body = options.body === undefined ? null : Buffer.from(JSON.stringify(options.body), "utf8");
@@ -174,6 +177,22 @@ test("security routes require a signed-in session", async () => {
       const response = await request(context.port, pathname, { origin: context.origin });
       assert.equal(response.status, 401, `${pathname}: ${JSON.stringify(response.json)}`);
       assert.equal(Object.hasOwn(response.json, "engine"), false);
+    }
+    // Authentication comes before routing: unknown, malformed and non-GET
+    // requests without a session learn nothing about the route table.
+    for (const [method, pathname] of [
+      ["GET", "/api/v2/security/nope"],
+      ["GET", "/api/v2/security/health"],
+      ["GET", "/api/v2/security/in-depth/posture"],
+      ["GET", "/api/v2/security/plan/"],
+      ["GET", "/api/v2/security/plan/NOT-AN-ID?x=1"],
+      ["GET", "/api/v2/security/in-depth/machine/%E0%A4%A"],
+      ["GET", "/api/v2/security/in-depth/machine/a/b"],
+      ["POST", "/api/v2/security/plan"],
+      ["DELETE", "/api/v2/security/whatever"]
+    ]) {
+      const response = await request(context.port, pathname, { method, origin: context.origin });
+      assert.equal(response.status, 401, `${method} ${pathname}: ${JSON.stringify(response.json)}`);
     }
     assert.equal(context.reads.length, 0);
   } finally {
@@ -525,6 +544,156 @@ test("security cache: fresh within the TTL, last good after a failure, nothing i
 
   const malformed = await cache.get("other", async () => { throw Object.assign(new Error("x"), { code: "not a code" }); });
   assert.equal(malformed.reason, "ENGINE_ERROR");
+});
+
+test("browsing more than 256 distinct keys keeps the last good plan", async () => {
+  let reachable = true;
+  const context = await start({
+    securityCacheTtlMs: 0,
+    read: (input) => {
+      if (!reachable) throw new SecurityError(502, "UNREACHABLE", "The security engine could not be reached.");
+      return { route: input.routeId, page: input.parameters.page ?? null };
+    }
+  });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const plan = await get(context, authentication, "/api/v2/security/plan");
+    assert.equal(plan.json.available, true);
+    const holds = await get(context, authentication, "/api/v2/security/holds");
+    assert.equal(holds.json.available, true);
+    for (let page = 1; page <= 300; page += 1) {
+      const response = await get(context, authentication, `/api/v2/security/in-depth/machines?page=${page}`);
+      assert.equal(response.json.available, true);
+    }
+    reachable = false;
+    const stalePlan = await get(context, authentication, "/api/v2/security/plan");
+    assert.equal(stalePlan.json.available, false);
+    assert.equal(stalePlan.json.reason, "UNREACHABLE");
+    assert.deepEqual(stalePlan.json.engine, plan.json.engine);
+    assert.equal(stalePlan.json.lastGoodAt, plan.json.fetchedAt);
+    const staleHolds = await get(context, authentication, "/api/v2/security/holds");
+    assert.deepEqual(staleHolds.json.engine, holds.json.engine);
+    // The earliest machine pages were evicted; the latest are still there.
+    assert.equal((await get(context, authentication, "/api/v2/security/in-depth/machines?page=1")).json.engine, null);
+    assert.deepEqual(
+      (await get(context, authentication, "/api/v2/security/in-depth/machines?page=300")).json.engine,
+      { route: "assets", page: "300" }
+    );
+  } finally {
+    await stop(context);
+  }
+});
+
+test("security reads survive a Jellyfin outage", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "helmsman-security-jellyfin-"));
+  const realDateNow = Date.now;
+  let jellyfinUp = true;
+  let context = null;
+  const identity = { ServerId: "server-1", Id: "user-1", Name: "Owner", Policy: { IsAdministrator: true, IsDisabled: false } };
+  const reply = (body, status = 200) => ({
+    status,
+    body: Buffer.from(JSON.stringify(body), "utf8"),
+    contentType: "application/json",
+    cookies: []
+  });
+  try {
+    const broker = await createBroker({
+      dataDir: path.join(root, "data"),
+      rootDir: PROJECT_ROOT,
+      lookup: async (hostname) => {
+        if (hostname === "media.test") return [{ address: "10.20.30.40", family: 4 }];
+        throw new Error(`unexpected hostname ${hostname}`);
+      },
+      dispatchUpstream: async (input) => {
+        const pathName = input.route.upstreamPath;
+        if (!jellyfinUp) throw Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+        if (pathName === "/Users/AuthenticateByName") {
+          return { ...reply({ AccessToken: "browser-token", ServerId: "server-1", User: identity }), loginSession: null };
+        }
+        if (pathName === "/Users/Me") return reply(identity);
+        if (pathName === "/Sessions/Logout") return reply({}, 204);
+        if (pathName === "/System/Info/Public") return reply({ Version: "10.11.8" });
+        if (pathName === "/System/Info") return reply({ Id: "server-1", Version: "10.11.8" });
+        throw new Error(`unexpected Jellyfin route ${pathName}`);
+      },
+      log: () => {}
+    });
+    const server = createHttpServer(broker.handler);
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const port = server.address().port;
+    context = { broker, server, port, origin: `http://127.0.0.1:${port}` };
+    const post = (pathname, body, authentication = {}) => request(port, pathname, { method: "POST", origin: context.origin, ...authentication, body });
+    const claimed = await post("/api/v2/setup/claim", {
+      setupToken: broker.setupToken,
+      deviceName: "Bootstrap browser",
+      origin: context.origin,
+      allowedCidrs: ["10.0.0.0/8"],
+      allowPublicHttps: false
+    });
+    assert.equal(claimed.status, 201, JSON.stringify(claimed.json));
+    const bootstrap = { cookie: claimed.headers["set-cookie"][0].split(";", 1)[0], csrf: claimed.json.csrfToken };
+    const saved = await request(port, "/api/v2/services/jellyfin", {
+      method: "PUT",
+      origin: context.origin,
+      ...bootstrap,
+      body: { url: "http://media.test:8096", authMode: "token", credential: "monitoring-token", clearCredential: false, monitoringEnabled: false }
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    const enrolled = await post("/api/v2/auth/jellyfin/enroll", {
+      username: "Owner",
+      password: "owner-password",
+      deviceName: "Owner browser",
+      origin: context.origin
+    }, bootstrap);
+    assert.equal(enrolled.status, 201, JSON.stringify(enrolled.json));
+    const owner = { cookie: enrolled.headers["set-cookie"][0].split(";", 1)[0], origin: context.origin };
+
+    // Jellyfin goes down, and the owner's last Jellyfin check is ten minutes
+    // old: past the write-validation interval, well within the read one.
+    jellyfinUp = false;
+    Date.now = () => realDateNow() + 10 * 60 * 1_000;
+    const plan = await request(port, "/api/v2/security/plan", owner);
+    assert.equal(plan.status, 200, JSON.stringify(plan.json));
+    assert.notEqual(plan.json?.code, "JELLYFIN_AUTH_UNAVAILABLE");
+    assert.deepEqual(plan.json, { available: false, reason: "NOT_CONFIGURED", fetchedAt: null, lastGoodAt: null, engine: null });
+    const machines = await request(port, "/api/v2/security/in-depth/machines", owner);
+    assert.equal(machines.status, 200, JSON.stringify(machines.json));
+  } finally {
+    Date.now = realDateNow;
+    if (context) {
+      context.broker.beginShutdown();
+      await new Promise((resolve) => context.server.close(resolve));
+      await context.broker.drain();
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("security cache: a hit refreshes recency, and pinned keys survive browsing", async () => {
+  const cache = createSecurityCache({ ttlMs: 60_000, maxEntries: 2 });
+  let loads = 0;
+  const load = async () => { loads += 1; return { loads }; };
+  await cache.get("a", load);
+  await cache.get("b", load);
+  await cache.get("a", load); // fresh hit: "a" becomes the most recent
+  await cache.get("c", load); // evicts "b", the least recently used
+  assert.equal(loads, 3);
+  await cache.get("a", load);
+  assert.equal(loads, 3);
+  await cache.get("b", load);
+  assert.equal(loads, 4);
+
+  const pinnedCache = createSecurityCache({ ttlMs: 60_000, maxEntries: 1 });
+  let planLoads = 0;
+  await pinnedCache.get("plan", async () => { planLoads += 1; return { plan: true }; }, { pinned: true });
+  for (let index = 0; index < 50; index += 1) await pinnedCache.get(`page-${index}`, load);
+  const plan = await pinnedCache.get("plan", async () => { planLoads += 1; return {}; }, { pinned: true });
+  assert.equal(planLoads, 1);
+  assert.deepEqual(plan.engine, { plan: true });
 });
 
 test("security cache: one in-flight load per key, and a bounded number of keys", async () => {
