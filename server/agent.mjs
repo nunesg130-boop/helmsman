@@ -329,6 +329,7 @@ export async function createAgent(options) {
     subscribe,
     performAction,
     readIndexers = null,
+    readSecurity = null,
     manual = () => "",
     events = null,
     recordEvent = () => {},
@@ -862,9 +863,13 @@ export async function createAgent(options) {
       propose: allowProposals ? createProposal(source, service) : null,
       indexers: typeof readIndexers === "function" && prowlarrService()
         ? { status: indexerStatusText, ...(indexerTests && indexersPolicy().enabled ? { test: testIndexerByName } : {}) }
+        : null,
+      // Read only. Offered only while a security engine is connected.
+      security: readSecurity && typeof readSecurity.plan === "function" && securityConnected()
+        ? { plan: () => readSecurity.plan(), item: (id) => readSecurity.item(id) }
         : null
     };
-    const tools = toolDefinitions({ allowProposals, indexers: Boolean(toolContext.indexers), indexerTests: Boolean(toolContext.indexers?.test) });
+    const tools = toolDefinitions({ allowProposals, indexers: Boolean(toolContext.indexers), indexerTests: Boolean(toolContext.indexers?.test), security: Boolean(toolContext.security) });
     const messages = [
       { role: "system", content: systemPrompt(ai, settings, { allowProposals, source, indexerTests: Boolean(toolContext.indexers?.test) }) },
       ...history.map((turn) => ({ ...turn, historic: true })),
@@ -1826,6 +1831,10 @@ export async function createAgent(options) {
 
   function prowlarrService(current = snapshot()) {
     return (current?.services || []).find((service) => service?.id === "prowlarr" && service.connectionState === "connected") || null;
+  }
+
+  function securityConnected(current = snapshot()) {
+    return (current?.infrastructure?.services || []).some((service) => service?.type === "security" && service.connectionState === "connected");
   }
 
   function looseName(value) {

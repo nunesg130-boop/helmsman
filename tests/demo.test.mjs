@@ -87,6 +87,16 @@ test("the demo configures itself and every fake service reports healthy", { time
     const engine = snapshot.json.infrastructure.services.find(({ type }) => type === "security");
     assert.equal(engine?.state, "healthy", "the demo security engine reports a current plan");
     assert.equal(engine.connectionState, "connected");
+    const plan = await request(demo, "/api/v2/security/plan", "GET", undefined, auth);
+    assert.equal(plan.status, 200, JSON.stringify(plan.json));
+    const planItems = plan.json.engine.items;
+    assert.deepEqual([...new Set(planItems.map(({ tier }) => tier))].sort(), [1, 2, 3], "the demo plan has every tier");
+    assert.deepEqual([...new Set(planItems.map(({ effort }) => effort))].sort(), ["quick", "work"]);
+    assert.ok(planItems.some(({ state }) => state === "unverified"), "one item is unverified");
+    assert.ok(plan.json.engine.waiting.length > 0, "a waiting group is listed");
+    assert.equal(plan.json.engine.stale, false);
+    const holds = await request(demo, "/api/v2/security/holds", "GET", undefined, auth);
+    assert.ok(holds.json.engine.items.some(({ expiringSoon }) => expiringSoon), "a hold ends within 7 days");
 
     const manual = await request(demo, "/api/v2/manual", "GET", undefined, auth);
     assert.match(manual.json.manual.markdown, /^# Homelab manual/u);
@@ -318,6 +328,24 @@ test("debug logging records checks and requests, can be downloaded, and turns of
     const countBefore = (await request(demo, "/api/v2/logs?category=request&limit=200", "GET", undefined, auth)).json.entries.length;
     await request(demo, "/api/v2/operations/refresh", "POST", {}, auth);
     assert.equal((await request(demo, "/api/v2/logs?category=request&limit=200", "GET", undefined, auth)).json.entries.length, countBefore, "nothing more at the normal level");
+  } finally {
+    await demo.stop();
+  }
+});
+
+test("the demo security engine can report a stale plan", { timeout: 60_000 }, async () => {
+  const demo = await startDemo({ port: 0, staleSecurity: true });
+  try {
+    const login = await request(demo, "/api/v2/auth/jellyfin/login", "POST", {
+      username: demo.username,
+      password: demo.password,
+      deviceName: "Stale test",
+      origin: demo.origin
+    });
+    const auth = { cookie: String(login.headers["set-cookie"][0]).split(";", 1)[0], csrf: login.json.csrfToken };
+    const plan = await request(demo, "/api/v2/security/plan", "GET", undefined, auth);
+    assert.equal(plan.status, 200, JSON.stringify(plan.json));
+    assert.equal(plan.json.engine.stale, true);
   } finally {
     await demo.stop();
   }

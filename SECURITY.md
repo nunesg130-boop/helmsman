@@ -67,6 +67,30 @@ normalization and secret-pattern redaction. Restrict access to the authenticated
 screenshots. Grafana is optional and has its own access-control and data-handling
 boundary when deployed.
 
+## Security engine connection
+
+Helmsman can read a helmsman-security engine. The connection is read only and
+owner only:
+
+- every request is a fixed GET route (health, plan, one plan item, holds,
+  posture, machines, issues, unknowns, public routes, container images and a
+  filtered vulnerability list) with bounded inputs and bounded responses;
+- the engine must use HTTPS with a pinned SHA-256 certificate fingerprint, and
+  Helmsman authenticates with the engine's read-only bearer token, which is
+  stored encrypted, write-only and bound to the engine's exact address;
+- Helmsman has no route that changes the engine or your machines, and no
+  generic proxy to it; the browser cannot choose an engine path;
+- every `/api/v2/security/*` route requires the signed-in owner. Helmsman has
+  one owner today; the code marks the check that must become an owner-role
+  check if viewer accounts are ever added;
+- Helmy's `security_status` tool reads the same plan, offers no actions, and
+  treats the engine's text as untrusted data;
+- a done-mark is stored in Helmsman only, is never presented as a fix, and is
+  confirmed or contradicted only by the engine's own later scans.
+
+The plan lists vulnerabilities, hostnames and services on your network.
+Restrict access to Helmsman and review screenshots before sharing them.
+
 ## Launchpad
 
 `launchpad.yaml` in the data volume holds the Launchpad layout. It contains

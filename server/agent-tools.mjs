@@ -1818,6 +1818,17 @@ const DEFINITIONS = [
     run: (_snapshot, context) => context.indexers.status()
   },
   {
+    name: "security_status",
+    description: "The security engine's plan: posture, counts and the top things to do next, each with an id. Pass an id to see that item's why, exploited CVEs and findings. Read only.",
+    parameters: {
+      type: "object",
+      properties: { id: { type: "string", description: "A plan item id from the list, to see its findings." } },
+      additionalProperties: false
+    },
+    security: true,
+    run: (_snapshot, context, args) => securityStatusText(context, args)
+  },
+  {
     name: "test_indexer",
     description: "Test one Prowlarr indexer by name and get pass or fail with Prowlarr's error. Testing changes nothing.",
     parameters: {
@@ -1848,19 +1859,76 @@ const DEFINITIONS = [
   }
 ];
 
+const SECURITY_TIERS = { 1: "Fix now", 2: "This week", 3: "Routine updates", 4: "Waiting on a fix" };
+const SECURITY_EFFORT = { quick: "Quick", work: "Takes work" };
+
+function securityTierName(tier) {
+  return SECURITY_TIERS[tier] || "Unknown tier";
+}
+
+function securityTarget(target) {
+  const asset = untrusted(target?.assetName, 60);
+  const container = untrusted(target?.container, 60);
+  return [asset, container].filter(Boolean).join(" / ") || "unknown target";
+}
+
+/** Read-only view of the security engine's plan. Engine text is untrusted. */
+async function securityStatusText(context, args) {
+  const id = typeof args?.id === "string" ? args.id.trim() : "";
+  if (id && !/^[0-9a-f]{16}$/u.test(id)) return "A plan item id is 16 lower-case hexadecimal characters; use one from the list.";
+  const result = await (id ? context.security.item(id) : context.security.plan());
+  if (!result?.available || !result.engine) {
+    const since = result?.lastGoodAt ? formatTime(new Date(result.lastGoodAt).toISOString(), context.timeZone) : "it was connected";
+    return `The security engine isn't reporting (since ${since}); I can't say what's current.`;
+  }
+  const engine = result.engine;
+  if (id) {
+    const item = engine.item || {};
+    const findings = engine.findings || {};
+    const lines = [
+      `[${securityTierName(item.tier)}] ${securityTarget(item.target)}: ${untrusted(item.action, 200)} (${SECURITY_EFFORT[item.effort] || "effort unknown"}) — id ${untrusted(item.id, 20)}`,
+      `Why: ${untrusted(item.why, 300) || "not given"}`,
+      `Actively exploited CVEs (KEV): ${(item.kevCves || []).slice(0, 20).map((cve) => untrusted(cve, 30)).join(", ") || "none listed"}`
+    ];
+    const rows = (findings.items || []).slice(0, 20);
+    lines.push(`Findings (${rows.length} of ${Number.isFinite(findings.total) ? findings.total : "an unknown number"}):`);
+    for (const finding of rows) {
+      lines.push(`${untrusted(finding.cve, 30)} ${untrusted(finding.pkg?.name, 60)} ${untrusted(finding.pkg?.version, 40)} (${untrusted(finding.fixState, 30) || "fix state unknown"})`);
+    }
+    return lines.join("\n");
+  }
+  if (engine.computedAt === null || engine.computedAt === undefined) return "The security engine hasn't built a plan yet.";
+  const posture = engine.posture || {};
+  const postureLine = posture.state === "scored"
+    ? `Security posture: ${posture.confirmed} out of 100 confirmed, ${posture.pessimistic} if every unknown is a problem.`
+    : `Security posture: incomplete, no score. ${(posture.incompleteReasons || []).slice(0, 5).map((reason) => untrusted(reason, 120)).join("; ")}`.trim();
+  const counts = engine.counts || {};
+  const countLine = `Do next: ${[["fix-now", 1], ["this-week", 2], ["routine", 3], ["waiting", 4]]
+    .map(([key, tier]) => `${Number.isFinite(counts[key]) ? counts[key] : "unknown"} ${securityTierName(tier)}`).join(", ")}.`;
+  const lines = [postureLine, countLine];
+  if (engine.stale) lines.unshift("This plan is stale; it may not be current.");
+  const items = (engine.items || []).filter((item) => item.tier >= 1 && item.tier <= 3).slice(0, 10);
+  for (const item of items) {
+    lines.push(`- [${securityTierName(item.tier)}] ${securityTarget(item.target)}: ${untrusted(item.action, 200)} (${SECURITY_EFFORT[item.effort] || "effort unknown"}) — ${untrusted(item.why, 200)} (id ${untrusted(item.id, 20)})`);
+  }
+  if (!items.length) lines.push("Nothing to do next right now.");
+  return lines.join("\n");
+}
+
 /** OpenAI-format tool definitions. Without `propose`, propose_action is left out. */
-export function toolDefinitions({ allowProposals, indexers = false, indexerTests = false }) {
+export function toolDefinitions({ allowProposals, indexers = false, indexerTests = false, security = false }) {
   return DEFINITIONS
     .filter((definition) => !definition.hidden)
     .filter((definition) => allowProposals || !definition.proposes)
     .filter((definition) => !definition.indexers || indexers)
+    .filter((definition) => !definition.security || security)
     .filter((definition) => !definition.tests || indexerTests)
     .map(({ name, description, parameters }) => ({ type: "function", function: { name, description, parameters } }));
 }
 
 export async function runTool(name, args, context) {
   const definition = DEFINITIONS.find((candidate) => candidate.name === name);
-  if (!definition || (definition.proposes && !context.propose) || (definition.indexers && !context.indexers)
+  if (!definition || (definition.proposes && !context.propose) || (definition.indexers && !context.indexers) || (definition.security && !context.security)
     || (definition.tests && !context.indexers?.test)) return `There is no tool called ${untrusted(name, 40)}.`;
   const snapshot = context.snapshot();
   if (!snapshot) return "Helmsman has not finished its first health check yet.";

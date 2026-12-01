@@ -98,6 +98,8 @@ async function harness(t, { modelReplies = null, lookupAddress = "10.1.0.20" } =
     indexerList: [],
     indexerReads: 0,
     failingIndexerIds: new Set(),
+    securityPlan: async () => ({ available: false, reason: "NOT_CONFIGURED" }),
+    securityItem: async () => ({ available: false, reason: "NOT_CONFIGURED" }),
     prowlarr: (body) => (body.operation === "testAllIndexers"
       ? { ok: true, operation: body.operation, results: context.indexerList.map(({ id }) => ({ id, ok: !context.failingIndexerIds.has(id), message: context.failingIndexerIds.has(id) ? "Cloudflare challenge" : "" })) }
       : { ok: true, operation: body.operation, indexerId: body.indexerId, passed: !context.failingIndexerIds.has(body.indexerId), message: context.failingIndexerIds.has(body.indexerId) ? "Unable to connect to indexer: Cloudflare challenge" : "" })
@@ -140,6 +142,10 @@ async function harness(t, { modelReplies = null, lookupAddress = "10.1.0.20" } =
     readIndexers: async () => {
       context.indexerReads += 1;
       return { indexers: context.indexerList };
+    },
+    readSecurity: {
+      plan: async () => context.securityPlan(),
+      item: async (id) => context.securityItem(id)
     },
     manual: () => context.manualText ?? "# Lab\n## Hosts\n| media | 10.1.0.5 |\n## Runbooks\nRestart sonarr with docker restart sonarr.",
     events: async (query = {}) => ({ entries: context.journal.filter((entry) => !query.category || entry.category === query.category), nextCursor: null }),
@@ -1850,4 +1856,112 @@ test("questions about a service's last failure are answered from history", async
   await publish(snapshotAt(context.now));
   const asked = await api(agent, "POST", "/api/v2/agent/ask", { question: "When was Sonarr's most recent failure?" });
   assert.ok(asked.payload.toolsUsed.includes("history"));
+});
+
+// ---------------------------------------------------------- security_status --
+
+const SEC_ID_A = "a1b2c3d4e5f60718";
+const SEC_ID_B = "0123456789abcdef";
+
+function withSecurity(snapshot) {
+  snapshot.infrastructure.services.push({ id: "11111111-1111-4111-8111-111111111111", type: "security", displayName: "Security engine", state: "healthy", connectionState: "connected" });
+  return snapshot;
+}
+
+function securityPlanResult(overrides = {}) {
+  return {
+    available: true,
+    reason: null,
+    fetchedAt: START,
+    lastGoodAt: START,
+    engine: {
+      computedAt: 1_700_000_000,
+      stale: false,
+      posture: { state: "scored", confirmed: 82, pessimistic: 64 },
+      counts: { "fix-now": 1, "this-week": 1, routine: 0, waiting: 0 },
+      items: [
+        { id: SEC_ID_A, tier: 1, effort: "quick", action: "Update nginx to 1.27", why: "Actively exploited", kevCves: ["CVE-2024-0001"], target: { assetName: "proxy", container: "nginx" } },
+        { id: SEC_ID_B, tier: 2, effort: "work", action: "Rebuild the media image", why: "Old base image", kevCves: [], target: { assetName: "media", container: "" } }
+      ],
+      ...overrides
+    }
+  };
+}
+
+async function securityHarness(t, { connected = true, modelReplies } = {}) {
+  const setup = await harness(t, { modelReplies });
+  await configure(setup.agent, { autonomy: false, rules: [] });
+  const snapshot = snapshotAt(setup.context.now);
+  await setup.publish(connected ? withSecurity(snapshot) : snapshot);
+  return setup;
+}
+
+function securityToolReply(args) {
+  return (body) => (body.messages.some((message) => message.tool_call_id === "s1")
+    ? { content: "Done." }
+    : { tool_calls: [{ id: "s1", type: "function", function: { name: "security_status", arguments: JSON.stringify(args) } }] });
+}
+
+function lastToolResult(context) {
+  const call = context.modelCalls.find((body) => body.messages.some((message) => message.tool_call_id === "s1"));
+  return call?.messages.find((message) => message.tool_call_id === "s1")?.content || "";
+}
+
+test("security_status lists posture, counts and the top items with ids", async (t) => {
+  const { agent, context } = await securityHarness(t, { modelReplies: securityToolReply({}) });
+  context.securityPlan = async () => securityPlanResult();
+  const asked = await api(agent, "POST", "/api/v2/agent/ask", { question: "What should I fix first on security?" });
+  assert.ok(asked.payload.toolsUsed.includes("security_status"));
+  const text = lastToolResult(context);
+  assert.match(text, /82/u);
+  assert.match(text, /1 Fix now/u);
+  assert.match(text, /- \[Fix now\] proxy \/ nginx: Update nginx to 1\.27 \(Quick\) — Actively exploited.*a1b2c3d4e5f60718/u);
+  assert.match(text, /\[This week\].*\(Takes work\)/u);
+  assert.match(text, new RegExp(SEC_ID_B, "u"));
+});
+
+test("security_status with an id gives that item's findings", async (t) => {
+  const { agent, context } = await securityHarness(t, { modelReplies: securityToolReply({ id: SEC_ID_A }) });
+  context.securityItem = async (id) => {
+    assert.equal(id, SEC_ID_A);
+    return {
+      available: true,
+      reason: null,
+      fetchedAt: START,
+      lastGoodAt: START,
+      engine: {
+        item: { id: SEC_ID_A, tier: 1, effort: "quick", action: "Update nginx", why: "Actively exploited", kevCves: ["CVE-2024-0001"], target: { assetName: "proxy" } },
+        findings: { items: [{ cve: "CVE-2024-0001", pkg: { name: "nginx", version: "1.25.0" }, fixState: "fixed" }], total: 1 }
+      }
+    };
+  };
+  await api(agent, "POST", "/api/v2/agent/ask", { question: "Tell me about that nginx security item." });
+  const text = lastToolResult(context);
+  assert.match(text, /Actively exploited/u);
+  assert.match(text, /CVE-2024-0001/u);
+  assert.match(text, /CVE-2024-0001 nginx 1\.25\.0 \(fixed\)/u);
+});
+
+test("security_status says so when the engine isn't reporting", async (t) => {
+  const { agent, context } = await securityHarness(t, { modelReplies: securityToolReply({}) });
+  context.securityPlan = async () => ({ available: false, reason: "UNREACHABLE", fetchedAt: START, lastGoodAt: Date.parse("2026-11-30T08:00:00Z"), engine: null });
+  await api(agent, "POST", "/api/v2/agent/ask", { question: "Is anything vulnerable?" });
+  assert.match(lastToolResult(context), /^The security engine isn't reporting \(since .+\); I can't say what's current\.$/u);
+
+  context.modelCalls.length = 0;
+  context.securityPlan = async () => securityPlanResult({ computedAt: null });
+  await api(agent, "POST", "/api/v2/agent/ask", { question: "Is anything vulnerable now?" });
+  assert.match(lastToolResult(context), /The security engine hasn't built a plan yet\./u);
+});
+
+test("the tool is offered only when a security connection exists", async (t) => {
+  const without = await securityHarness(t, { connected: false, modelReplies: () => ({ content: "ok" }) });
+  await api(without.agent, "POST", "/api/v2/agent/ask", { question: "How are things?" });
+  assert.equal(without.context.modelCalls[0].tools.some(({ function: { name } }) => name === "security_status"), false);
+  const withIt = await securityHarness(t, { modelReplies: () => ({ content: "ok" }) });
+  await api(withIt.agent, "POST", "/api/v2/agent/ask", { question: "How are things?" });
+  const tools = withIt.context.modelCalls[0].tools.map(({ function: { name } }) => name);
+  assert.equal(tools.includes("security_status"), true);
+  const definition = withIt.context.modelCalls[0].tools.find(({ function: { name } }) => name === "security_status").function;
+  assert.deepEqual(Object.keys(definition.parameters.properties), ["id"], "read only: the only argument is an item id");
 });

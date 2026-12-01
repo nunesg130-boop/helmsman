@@ -40,6 +40,7 @@ function parseArguments(argv) {
     if (argument === "--port") options.port = Number(argv[++index]);
     else if (argument === "--data") options.data = argv[++index];
     else if (argument === "--outage") options.outage = true;
+    else if (argument === "--stale-security") options.staleSecurity = true;
     else if (argument === "--help" || argument === "-h") options.help = true;
     else throw new Error(`Unknown option ${argument}. Try --help.`);
   }
@@ -655,26 +656,147 @@ async function dispatchPortainer({ route }) {
 // normaliser the real transport uses. Unknown routes fail as they would.
 const DEMO_SECURITY_PIN = "5ec0".repeat(16);
 
-function securityEngine(routeId) {
-  const now = Math.floor(Date.now() / 1000);
+// `setSecurityStale(true)` makes the engine report a plan it could not
+// refresh (older, flagged stale), so the stale banner can be seen.
+let securityStale = false;
+function setSecurityStale(value = true) {
+  securityStale = Boolean(value);
+}
+
+const SECURITY_DAY = 86_400_000;
+const SECURITY_TARGETS = Object.freeze({
+  proxy: { assetKey: "lxc-proxy", assetName: "Caddy proxy", container: "caddy" },
+  media: { assetKey: "vm-media", assetName: "Media server", container: "jellyfin" },
+  files: { assetKey: "lxc-files", assetName: "File sync", container: "opencloud" },
+  db: { assetKey: "lxc-db", assetName: "Database host", container: "postgres" },
+  dns: { assetKey: "lxc-dns", assetName: "DNS filter", container: "adguard" },
+  nas: { assetKey: "host-norco", assetName: "norco", container: "" }
+});
+
+function securityItems(now) {
+  const counts = (findings, kev = 0, likely = 0) => ({ findings, flaws: findings, packages: Math.max(1, findings - 1), kev, kevUnknown: 0, likely, fixUnknown: 0 });
+  return [
+    { id: "a1b2c3d4e5f60718", kind: "image", tier: 1, effort: "quick", target: SECURITY_TARGETS.proxy, action: "Pull the newest Caddy image and restart the container", why: "Caddy is reachable from the internet and has a flaw that attackers are using right now.", counts: counts(3, 2, 1), kevCves: ["CVE-2024-12801", "CVE-2024-30915"], evidenceAt: now - 3_600_000, state: "open", firstSeenAt: now - 2 * SECURITY_DAY, lastSeenAt: now - 600_000 },
+    { id: "b2c3d4e5f6071829", kind: "image", tier: 1, effort: "work", target: SECURITY_TARGETS.media, action: "Move Jellyfin to a supported base image", why: "The image's operating system no longer gets security fixes and has an actively exploited flaw.", counts: counts(9, 1, 3), kevCves: ["CVE-2023-44487"], evidenceAt: now - 3_600_000, state: "open", firstSeenAt: now - 9 * SECURITY_DAY, lastSeenAt: now - 600_000 },
+    { id: "c3d4e5f607182930", kind: "image", tier: 2, effort: "quick", target: SECURITY_TARGETS.files, action: "Update OpenCloud to the latest patch release", why: "Two high-severity flaws have fixes available and the service is reachable from your home network.", counts: counts(4, 0, 2), kevCves: [], evidenceAt: now - 3_600_000, state: "open", firstSeenAt: now - 5 * SECURITY_DAY, lastSeenAt: now - 600_000 },
+    { id: "d4e5f60718293041", kind: "check", tier: 2, effort: "work", target: { ...SECURITY_TARGETS.db, checkId: "ssh-password-auth" }, action: "Turn off SSH password sign-in on the database host", why: "Anyone on the network can try passwords against SSH.", counts: counts(1), kevCves: [], evidenceAt: now - 7_200_000, state: "unverified", stateReason: "The last scan of this host is two days old, so this may already be fixed.", firstSeenAt: now - 12 * SECURITY_DAY, lastSeenAt: now - 7_200_000 },
+    { id: "e5f6071829304152", kind: "image", tier: 3, effort: "quick", target: SECURITY_TARGETS.dns, action: "Apply the routine package updates in the DNS filter image", why: "Several low-risk package updates are waiting.", counts: counts(6), kevCves: [], evidenceAt: now - 3_600_000, state: "open", firstSeenAt: now - 20 * SECURITY_DAY, lastSeenAt: now - 600_000 },
+    { id: "f607182930415263", kind: "host", tier: 3, effort: "work", target: SECURITY_TARGETS.nas, action: "Schedule a kernel update and reboot for norco", why: "A newer kernel fixes four medium-severity flaws.", counts: counts(4), kevCves: [], evidenceAt: now - 3_600_000, state: "open", firstSeenAt: now - 15 * SECURITY_DAY, lastSeenAt: now - 600_000 }
+  ];
+}
+
+function securityEngine(routeId, parameters = {}) {
+  const now = Date.now();
+  const computedAt = securityStale ? now - 3 * SECURITY_DAY : now - 120_000;
+  const stale = securityStale;
+  const items = securityItems(computedAt);
   switch (routeId) {
-    case "health": return { ok: true, version: "0.4.2", lastCycleAt: now - 120, reason: "" };
+    case "health": return { ok: true, version: "0.4.2", lastCycleAt: computedAt, reason: stale ? "The last scan cycle did not finish." : "" };
     case "plan": return {
-      computedAt: now - 120,
-      stale: false,
-      counts: { "fix-now": 0, "this-week": 0, routine: 0, waiting: 0 },
-      byEffort: { quick: 0, work: 0 },
-      items: [],
+      computedAt,
+      stale,
+      posture: { version: 3, state: "scored", confirmed: 78, pessimistic: 61, incompleteReasons: [] },
+      counts: { "fix-now": 2, "this-week": 2, routine: 2, waiting: 2 },
+      byEffort: { quick: 3, work: 3 },
+      items,
       truncated: false,
-      waiting: []
+      waiting: [
+        { id: "0a1b2c3d4e5f6071", target: SECURITY_TARGETS.files, counts: { findings: 5, flaws: 5, packages: 3, kev: 0, kevUnknown: 0, likely: 0, fixUnknown: 5 }, kevCves: [] },
+        { id: "1b2c3d4e5f607182", target: SECURITY_TARGETS.dns, counts: { findings: 2, flaws: 2, packages: 2, kev: 0, kevUnknown: 0, likely: 0, fixUnknown: 2 }, kevCves: [] }
+      ],
+      sinceLastWeek: {
+        new: [items[0]],
+        escalated: [items[1]],
+        resolved: [{ id: "9a8b7c6d5e4f3021", kind: "image", tier: 2, effort: "quick", target: SECURITY_TARGETS.nas, action: "Update the Wazuh agent", why: "Fixed.", resolvedAt: now - 2 * SECURITY_DAY, resolution: "fixed" }]
+      },
+      meta: { urgencyRules: "2", epssModelVersion: "v2025.03.14", sources: { findingsStale: stale, kevStale: false, epssStale: false, exposureStatus: "ok" } }
     };
+    case "planItem": {
+      const item = items.find((entry) => entry.id === parameters.id);
+      if (!item) return null;
+      return {
+        item,
+        findings: {
+          items: [
+            { source: "grype", assetKey: item.target.assetKey, assetName: item.target.assetName, container: item.target.container, cve: item.kevCves[0] || "CVE-2024-21626", pkg: { name: "libssl3", version: "3.0.11-1", type: "deb" }, severity: "high", cvss: 8.1, fixState: "fixed", fixedVersion: "3.0.13-1", kev: item.kevCves.length > 0, likely: false, exposure: "internet", urgent: item.tier === 1 },
+            { source: "grype", assetKey: item.target.assetKey, assetName: item.target.assetName, container: item.target.container, cve: "CVE-2024-0727", pkg: { name: "openssl", version: "3.0.11-1", type: "deb" }, severity: "medium", cvss: 5.5, fixState: "fixed", fixedVersion: "3.0.13-1", kev: false, likely: false, exposure: "lan", urgent: false }
+          ],
+          page: 1,
+          pageSize: 20,
+          total: 2
+        }
+      };
+    }
+    case "holds": return {
+      items: [
+        { id: "h1", kind: "acceptance", assetKey: "lxc-dns", assetName: "DNS filter", checkId: "ssh-password-auth", reason: "Only reachable from the management VLAN.", expiresAt: now + 3 * SECURITY_DAY, expired: false, expiringSoon: true },
+        { id: "h2", kind: "exclusion", assetKey: "vm-test", assetName: "Test VM", reason: "Scratch machine, rebuilt weekly.", expiresAt: null, expired: false, expiringSoon: false },
+        { id: "h3", kind: "hold", assetKey: "vm-media", assetName: "Media server", product: "jellyfin", version: "10.9.11", reason: "Version 10.10 breaks a plugin.", expiresAt: now + 60 * SECURITY_DAY, expired: false, expiringSoon: false }
+      ]
+    };
+    case "posture": return { version: 3, state: "scored", confirmed: 78, pessimistic: 61, incompleteReasons: [] };
+    case "assets": return {
+      items: Object.values(SECURITY_TARGETS).map((target, index) => ({
+        assetKey: target.assetKey,
+        name: target.assetName,
+        class: index === 5 ? "host" : index === 1 ? "vm" : "lxc",
+        counts: { ok: 12 - index, issue: index < 4 ? 2 : 1, unknown: index === 3 ? 2 : 0, not_applicable: 3, excluded: 0 }
+      })),
+      page: 1,
+      pageSize: 50,
+      total: 6
+    };
+    case "issues": return { items: [], page: 1, pageSize: 50, total: 0 };
+    case "unknowns": return {
+      items: [
+        { assetKey: "lxc-db", assetName: "Database host", checkId: "ssh-password-auth", reason: "The agent has not reported a configuration scan in two days.", since: now - 2 * SECURITY_DAY, evaluatedAt: now - 3_600_000 },
+        { assetKey: "lxc-db", assetName: "Database host", checkId: "disk-encryption", reason: "The engine cannot see this host's disks.", since: now - 9 * SECURITY_DAY, evaluatedAt: now - 3_600_000 }
+      ],
+      page: 1,
+      pageSize: 50,
+      total: 2
+    };
+    case "exposure": return {
+      configured: true,
+      status: "ok",
+      collectedAt: computedAt,
+      services: [
+        { hostname: "watch.helmsman-demo.test", paths: [{ entry: "tunnel-via-caddy", reachable: true }], gate: "jwt", upstream: "10.77.0.10:8096", assetKey: "vm-media", assetName: "Media server", container: "jellyfin", listening: true, exposure: "internet", publicDns: true },
+        { hostname: "files.helmsman-demo.test", paths: [{ entry: "forward", reachable: true }], gate: "none", upstream: "10.77.0.31:9200", assetKey: "lxc-files", assetName: "File sync", container: "opencloud", listening: true, exposure: "internet", publicDns: true },
+        { hostname: "dns.helmsman-demo.test", paths: [{ entry: "tunnel-direct", reachable: false }], gate: "unknown", upstream: "10.77.0.40:3000", assetKey: "lxc-dns", assetName: "DNS filter", container: "adguard", listening: "unknown", exposure: "lan", publicDns: false }
+      ],
+      problems: [{ kind: "no-upstream", hostname: "old.helmsman-demo.test", reason: "No machine answers on the upstream address." }],
+      sources: { caddy: "ok", cloudflare: "ok", router: "ok", inventory: "ok" },
+      machines: [],
+      router: { portForwards: 2, upnp: false, dmz: false, ipv6Inbound: false },
+      declaredAddresses: []
+    };
+    case "images": return {
+      configured: true,
+      collection: { status: "ok", lastSuccessAt: computedAt },
+      db: { built: "2026-11-29", status: "ok", stale: false, collectedAt: computedAt },
+      hosts: [
+        {
+          assetKey: "vm-media",
+          assetName: "Media server",
+          listing: "ok",
+          collectedAt: computedAt,
+          images: [
+            { container: "jellyfin", imageRef: "jellyfin/jellyfin:10.9.11", status: "scanned", scannedAt: computedAt, findings: 9, counts: { total: 9, critical: 1, high: 3, kev: 1, kevUnknown: 0 } },
+            { container: "sonarr", imageRef: "lscr.io/linuxserver/sonarr:latest", status: "scanned", scannedAt: computedAt, findings: 0, counts: { total: 0, critical: 0, high: 0, kev: 0, kevUnknown: 0 } },
+            { container: "custom-tool", imageRef: "registry.helmsman-demo.test/tools/custom:1", status: "skipped", reason: "The registry needs a login the scanner does not have." }
+          ]
+        }
+      ]
+    };
+    case "asset": return null;
     default: return null;
   }
 }
 
 async function dispatchSecurity({ routeId, parameters }) {
   authorizeSecurityRoute(routeId, "GET", parameters);
-  const body = securityEngine(routeId);
+  const body = securityEngine(routeId, parameters);
   if (!body) {
     throw Object.assign(new Error("The demo security engine has no data for that route."), {
       status: 502,
@@ -1071,6 +1193,7 @@ async function seedLaunchpad(context, owner, portainerId, proxmoxId) {
  */
 export async function startDemo(options = {}) {
   const port = options.port ?? 4180;
+  setSecurityStale(options.staleSecurity === true);
   let dataDir;
   let temporary = false;
   if (options.data) {
@@ -1131,6 +1254,7 @@ export async function startDemo(options = {}) {
     breakService,
     makeUnhealthy,
     stallDownload,
+    setSecurityStale,
     failIndexer,
     recoverIndexer,
     demoIndexerSecret: DEMO_INDEXER_SECRET,
@@ -1145,12 +1269,13 @@ async function main() {
   (await import("../server/diagnostics.mjs")).installOutputCapture();
   if (options.help) {
     process.stdout.write([
-      "Usage: npm run demo -- [--port 4180] [--data DIR] [--outage]",
+      "Usage: npm run demo -- [--port 4180] [--data DIR] [--outage] [--stale-security]",
       "",
       "Runs Helmsman against built-in fake services on http://127.0.0.1:PORT.",
       `Sign in with ${DEMO_USERNAME} / ${DEMO_PASSWORD}.`,
       "Without --data, a temporary data directory is created and removed on exit.",
       "--outage stops Sonarr a minute after start so you can watch the agent react.",
+      "--stale-security makes the demo security engine report an old, stale plan.",
       ""
     ].join("\n"));
     return;
