@@ -21,6 +21,7 @@
 !assets/services/proxmox.png
 !assets/services/qbittorrent.svg
 !assets/services/radarr.svg
+!assets/services/security.svg
 !assets/services/seerr.svg
 !assets/services/sonarr.svg
 !assets/services/licenses
@@ -40,11 +41,13 @@
 !src/ui/operations-views.js
 !src/ui/manual-markdown.js
 !src/ui/network-map.js
+!src/ui/security.js
 !src/ui/operations.css
 !src/ui/control.css
 !src/ui/retro.css
 !src/ui/obsidian-glass.css
 !src/ui/network-map.css
+!src/ui/security.css
 !src/ui/launchpad.css
 !src/ui/launchpad.js
 !src/ui/launchpad-grid.js
@@ -73,6 +76,10 @@
 !server/loki.mjs
 !server/loki-probes.mjs
 !server/loki-transport.mjs
+!server/pinned-transport.mjs
+!server/security.mjs
+!server/security-probes.mjs
+!server/security-transport.mjs
 !server/media-artwork.mjs
 !server/media-model.mjs
 !server/monitor.mjs

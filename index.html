@@ -24,6 +24,7 @@
     <link rel="stylesheet" href="./src/ui/network-map.css" />
     <link rel="stylesheet" href="./src/ui/selftest.css" />
     <link rel="stylesheet" href="./src/ui/launchpad.css" />
+    <link rel="stylesheet" href="./src/ui/security.css" />
     <link rel="stylesheet" href="./src/ui/themes.css" />
     <script src="./src/theme-boot.js"></script>
     <title>Helmsman</title>
@@ -56,6 +57,10 @@
             <button class="world-option" type="button" data-action="switch-workspace" data-workspace="infrastructure" aria-pressed="false" aria-label="Infrastructure workspace">
               <span class="world-dot world-dot--infrastructure" aria-hidden="true"></span>
               <span class="world-option__label">Infrastructure</span>
+            </button>
+            <button class="world-option" type="button" data-action="switch-workspace" data-workspace="security" aria-pressed="false" aria-label="Security workspace">
+              <span class="world-dot world-dot--security" aria-hidden="true"></span>
+              <span class="world-option__label">Security</span>
             </button>
           </div>
 
@@ -110,6 +115,12 @@
             <svg aria-hidden="true"><use href="#icon-shield"></use></svg><span>Incidents</span>
             <span class="nav-count" data-infrastructure-incident-count>0</span>
           </a>
+          <a class="nav-item workspace-security-only" hidden href="#/overview" data-route="overview" aria-label="Security overview">
+            <svg aria-hidden="true"><use href="#icon-shield"></use></svg><span>Overview</span>
+          </a>
+          <a class="nav-item workspace-security-only" hidden href="#/in-depth" data-route="in-depth" aria-label="Security in depth">
+            <svg aria-hidden="true"><use href="#icon-server"></use></svg><span>In Depth</span>
+          </a>
           <a class="nav-item workspace-system-only" hidden href="#/launchpad" data-route="launchpad" aria-label="Launchpad">
             <svg aria-hidden="true"><use href="#icon-launchpad"></use></svg><span>Launchpad</span>
           </a>
@@ -151,6 +162,7 @@
           <button type="button" data-action="switch-workspace" data-workspace="system" aria-pressed="false">Overview</button>
           <button type="button" class="is-active" data-action="switch-workspace" data-workspace="media" aria-pressed="true">Media</button>
           <button type="button" data-action="switch-workspace" data-workspace="infrastructure" aria-pressed="false">Infrastructure</button>
+          <button type="button" data-action="switch-workspace" data-workspace="security" aria-pressed="false">Security</button>
         </div>
         <div class="global-search monitor-summary" id="monitor-summary" aria-label="Current health summary">
           <span class="monitor-summary__metrics" data-monitor-media-summary>
@@ -223,6 +235,8 @@
         <a class="workspace-infrastructure-only" hidden href="#/portainer" data-route="portainer" data-service-nav="portainer" aria-label="Portainer containers"><img src="./assets/services/portainer.svg" width="168" height="219" alt="" aria-hidden="true" /><span>Portainer</span></a>
         <a class="workspace-infrastructure-only" hidden href="#/network" data-route="network" aria-label="Network model"><svg aria-hidden="true"><use href="#icon-network"></use></svg><span>Network</span></a>
         <a class="workspace-infrastructure-only" hidden href="#/incidents" data-route="incidents" aria-label="Infrastructure incidents"><svg aria-hidden="true"><use href="#icon-shield"></use></svg><span>Incidents</span></a>
+        <a class="workspace-security-only" hidden href="#/overview" data-route="overview" aria-label="Security overview"><svg aria-hidden="true"><use href="#icon-shield"></use></svg><span>Overview</span></a>
+        <a class="workspace-security-only" hidden href="#/in-depth" data-route="in-depth" aria-label="Security in depth"><svg aria-hidden="true"><use href="#icon-server"></use></svg><span>In Depth</span></a>
         <a class="workspace-system-only" hidden href="#/launchpad" data-route="launchpad" aria-label="Launchpad"><svg aria-hidden="true"><use href="#icon-launchpad"></use></svg><span>Launchpad</span></a>
         <a class="workspace-system-only" hidden href="#/manual" data-route="manual" aria-label="Manual"><svg aria-hidden="true"><use href="#icon-book"></use></svg><span>Manual</span></a>
         <a href="#/logs" data-route="logs" aria-label="Logs"><svg aria-hidden="true"><use href="#icon-logs"></use></svg><span>Logs</span></a>

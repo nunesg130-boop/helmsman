@@ -25,7 +25,10 @@ const MAX_ENDPOINTS_PER_ENVIRONMENT = STORED_LIMIT_CEILINGS.endpointsPerEnvironm
 const MAX_INFRASTRUCTURE_SERVICES = STORED_LIMIT_CEILINGS.infrastructureServices;
 const MAX_MEDIA_CONNECTIONS = STORED_LIMIT_CEILINGS.mediaConnections;
 const INFRASTRUCTURE_TYPES = new Set(["proxmox"]);
-const INFRASTRUCTURE_SERVICE_TYPES = new Set(["portainer", "loki"]);
+const INFRASTRUCTURE_SERVICE_TYPES = new Set(["portainer", "loki", "security"]);
+// The helmsman-security engine is one per Helmsman: a single connection,
+// HTTPS with a pinned certificate, and its read-only bearer token.
+const MAX_SECURITY_SERVICES = 1;
 const LOKI_AUTH_MODES = new Set(["none", "basic", "bearer"]);
 const LOKI_TENANT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
@@ -378,6 +381,7 @@ function validateLoadedState(value) {
   if (infrastructureEndpointCount > MAX_INFRASTRUCTURE_ENDPOINTS) {
     throw new Error("Malformed broker infrastructure endpoint state.");
   }
+  let securityServiceCount = 0;
   for (const [id, service] of Object.entries(value.infrastructureServices)) {
     let canonicalUrl = null;
     let protocol = null;
@@ -390,6 +394,8 @@ function validateLoadedState(value) {
     }
     const isPortainer = service?.type === "portainer";
     const isLoki = service?.type === "loki";
+    const isSecurity = service?.type === "security";
+    if (isSecurity) securityServiceCount += 1;
     const lokiTlsValid = isLoki && (
       (protocol === "http:"
         && service.tlsMode === "none"
@@ -428,6 +434,14 @@ function validateLoadedState(value) {
       || (isLoki && !LOKI_AUTH_MODES.has(service.authMode))
       || (isLoki && service.tenantId !== null
         && (typeof service.tenantId !== "string" || !LOKI_TENANT_ID.test(service.tenantId)))
+      || (isSecurity && (
+        protocol !== "https:"
+        || service.tlsMode !== "pinned"
+        || typeof service.certificateFingerprint !== "string"
+        || !/^[a-f0-9]{64}$/u.test(service.certificateFingerprint)
+        || service.authMode !== "bearer"
+        || Object.hasOwn(service, "tenantId")
+        || securityServiceCount > MAX_SECURITY_SERVICES))
       || !Array.isArray(service.approvedHostCidrs)
       || service.approvedHostCidrs.length > MAX_APPROVED_HOST_CIDRS
       || service.approvedHostCidrs.some((entry) => !isExactHostCidr(entry))

@@ -10,6 +10,8 @@ import { DEFAULT_LIMITS } from "../server/limits.mjs";
 
 const ACCESS_TOKEN = "ptr_access-token-that-must-remain-encrypted";
 const FINGERPRINT = Array.from({ length: 32 }, () => "cd").join(":");
+const SECURITY_TOKEN = "hs_read-only-engine-token-that-must-remain-encrypted";
+const SECURITY_PIN = "ef".repeat(32);
 
 function request(port, pathname, options = {}) {
   const body = options.body === undefined ? null : Buffer.from(JSON.stringify(options.body), "utf8");
@@ -55,8 +57,14 @@ async function start(extra = {}) {
     version: "test",
     ...extra,
     lookup: async (hostname) => {
-      assert.match(hostname, /^portainer-[12]\.test$/u);
-      return [{ address: hostname === "portainer-1.test" ? "10.20.30.50" : "10.20.30.51", family: 4 }];
+      assert.match(hostname, /^(?:portainer|security)-[12]\.test$/u);
+      const addresses = {
+        "portainer-1.test": "10.20.30.50",
+        "portainer-2.test": "10.20.30.51",
+        "security-1.test": "10.20.30.70",
+        "security-2.test": "10.20.30.71"
+      };
+      return [{ address: addresses[hostname], family: 4 }];
     },
     testInfrastructureServiceConnection: async (input) => {
       assert.equal(input.type, "portainer");
@@ -223,12 +231,12 @@ test("Portainer infrastructure service CRUD and tests keep access tokens write-o
 
     const listed = await request(context.port, "/api/v2/infrastructure/services", authentication);
     assert.equal(listed.status, 200);
-    assert.deepEqual(listed.json.definitions.map(({ id }) => id), ["portainer", "loki"]);
+    assert.deepEqual(listed.json.definitions.map(({ id }) => id), ["portainer", "loki", "security"]);
     assert.deepEqual(listed.json.services.map(({ displayName }) => displayName), ["Backup Portainer", "Example Portainer"]);
     const config = await request(context.port, "/api/v2/config", authentication);
     assert.equal(config.status, 200);
     assert.equal(config.json.infrastructureServices.length, 2);
-    assert.deepEqual(config.json.infrastructureServiceDefinitions.map(({ id }) => id), ["portainer", "loki"]);
+    assert.deepEqual(config.json.infrastructureServiceDefinitions.map(({ id }) => id), ["portainer", "loki", "security"]);
     assert.equal(JSON.stringify(config.json).includes(ACCESS_TOKEN), false);
 
     const savedTest = await request(
@@ -349,6 +357,176 @@ test("a configured infrastructure service limit is enforced when adding", async 
     assert.equal(second.status, 409, JSON.stringify(second.json));
     assert.match(second.json.message, /No more than 1 infrastructure services/u);
     assert.equal(Object.keys(context.store.snapshot().infrastructureServices).length, 1);
+  } finally {
+    await stop(context);
+  }
+});
+
+function securityBody(overrides = {}) {
+  return {
+    type: "security",
+    displayName: "Security engine",
+    url: "https://security-1.test:8443/",
+    enabled: true,
+    monitoringEnabled: true,
+    authMode: "bearer",
+    tlsMode: "pinned",
+    certificateFingerprint: SECURITY_PIN,
+    credentials: { token: SECURITY_TOKEN },
+    ...overrides
+  };
+}
+
+test("a security connection needs HTTPS, a pinned fingerprint and a token", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const listed = await request(context.port, "/api/v2/infrastructure/services", authentication);
+    assert.equal(listed.status, 200, JSON.stringify(listed.json));
+    const definition = listed.json.definitions.find(({ id }) => id === "security");
+    assert.equal(definition.name, "Helmsman Security engine");
+    assert.equal(definition.role, "Security posture and fix plan");
+    assert.equal(definition.category, "observability");
+    assert.equal(definition.authMode, "bearer");
+    assert.deepEqual(definition.credentialFields.map(({ id }) => id), ["token"]);
+    assert.equal(
+      definition.credentialFields[0].hint,
+      "The engine's read-only API token. Stored encrypted and sent only to the engine."
+    );
+    assert.deepEqual(definition.authOptions.map(({ id }) => id), ["bearer"]);
+
+    const rejected = async (body, status, code) => {
+      const response = await request(context.port, "/api/v2/infrastructure/services", {
+        method: "POST",
+        ...authentication,
+        body
+      });
+      assert.equal(response.status, status, JSON.stringify(response.json));
+      assert.equal(response.json.code, code);
+    };
+    await rejected(securityBody({ url: "http://security-1.test:8080", tlsMode: "none", certificateFingerprint: null }), 400, "HTTPS_REQUIRED");
+    await rejected(securityBody({ tlsMode: "system", certificateFingerprint: null }), 400, "INVALID_TLS_MODE");
+    await rejected(securityBody({ tlsMode: undefined, certificateFingerprint: undefined }), 400, "CERTIFICATE_FINGERPRINT_REQUIRED");
+    await rejected(securityBody({ certificateFingerprint: "" }), 400, "INVALID_CERTIFICATE_FINGERPRINT");
+    await rejected(securityBody({ credentials: undefined }), 400, "CREDENTIAL_REQUIRED");
+    await rejected(securityBody({ credentials: { token: "has spaces in it" } }), 400, "INVALID_CREDENTIAL");
+    await rejected(securityBody({ authMode: "basic" }), 400, "AUTH_MODE_NOT_SUPPORTED");
+    await rejected(securityBody({ authMode: "none", credentials: undefined }), 400, "AUTH_MODE_NOT_SUPPORTED");
+    await rejected(securityBody({ tenantId: "home" }), 400, "TENANT_NOT_SUPPORTED");
+    assert.deepEqual(context.store.snapshot().infrastructureServices, {});
+
+    const created = await request(context.port, "/api/v2/infrastructure/services", {
+      method: "POST",
+      ...authentication,
+      body: securityBody({ authMode: undefined, certificateFingerprint: `SHA256:${SECURITY_PIN.toUpperCase()}` })
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    assert.equal(created.json.type, "security");
+    assert.equal(created.json.typeName, "Helmsman Security engine");
+    assert.equal(created.json.category, "observability");
+    assert.equal(created.json.url, "https://security-1.test:8443");
+    assert.equal(created.json.authMode, "bearer");
+    assert.equal(created.json.tlsMode, "pinned");
+    assert.equal(created.json.certificateFingerprint, SECURITY_PIN);
+    assert.equal(created.json.tenantId, null);
+    assert.equal(created.json.credentialConfigured, true);
+    assert.equal(Object.hasOwn(created.json, "credentials"), false);
+    assert.equal(JSON.stringify(created.json).includes(SECURITY_TOKEN), false);
+    const saved = context.store.snapshot().infrastructureServices[created.json.id];
+    assert.equal(saved.authMode, "bearer");
+    assert.equal(Object.hasOwn(saved, "tenantId"), false);
+    await assertPlaintextAbsent(context.root, SECURITY_TOKEN);
+
+    // Changing the pin is a security change: the token must be entered again.
+    const repinnedWithoutToken = await request(context.port, `/api/v2/infrastructure/services/${created.json.id}`, {
+      method: "PUT",
+      ...authentication,
+      body: { certificateFingerprint: "ab".repeat(32) }
+    });
+    assert.equal(repinnedWithoutToken.status, 400, JSON.stringify(repinnedWithoutToken.json));
+    assert.equal(repinnedWithoutToken.json.code, "CREDENTIAL_REQUIRED");
+    const downgraded = await request(context.port, `/api/v2/infrastructure/services/${created.json.id}`, {
+      method: "PUT",
+      ...authentication,
+      body: { tlsMode: "system", certificateFingerprint: null }
+    });
+    assert.equal(downgraded.status, 400, JSON.stringify(downgraded.json));
+    assert.equal(downgraded.json.code, "INVALID_TLS_MODE");
+    const renamed = await request(context.port, `/api/v2/infrastructure/services/${created.json.id}`, {
+      method: "PUT",
+      ...authentication,
+      body: { displayName: "Engine" }
+    });
+    assert.equal(renamed.status, 200, JSON.stringify(renamed.json));
+    assert.equal(renamed.json.displayName, "Engine");
+    assert.equal(renamed.json.credentialConfigured, true);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("only one security connection can exist", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const first = await request(context.port, "/api/v2/infrastructure/services", {
+      method: "POST",
+      ...authentication,
+      body: securityBody()
+    });
+    assert.equal(first.status, 201, JSON.stringify(first.json));
+
+    const second = await request(context.port, "/api/v2/infrastructure/services", {
+      method: "POST",
+      ...authentication,
+      body: securityBody({ displayName: "Second engine", url: "https://security-2.test:8443" })
+    });
+    assert.equal(second.status, 409, JSON.stringify(second.json));
+    assert.equal(second.json.code, "SECURITY_CONNECTION_EXISTS");
+    assert.match(second.json.message, /only one security engine/iu);
+
+    // Another service cannot be turned into a second security connection either.
+    const portainer = await request(context.port, "/api/v2/infrastructure/services", {
+      method: "POST",
+      ...authentication,
+      body: {
+        type: "portainer",
+        displayName: "Portainer",
+        url: "https://portainer-1.test:9443",
+        tlsMode: "system",
+        credentials: { accessToken: ACCESS_TOKEN }
+      }
+    });
+    assert.equal(portainer.status, 201, JSON.stringify(portainer.json));
+    const converted = await request(context.port, `/api/v2/infrastructure/services/${portainer.json.id}`, {
+      method: "PUT",
+      ...authentication,
+      body: securityBody({ url: "https://security-2.test:8443" })
+    });
+    assert.equal(converted.status, 409, JSON.stringify(converted.json));
+    assert.equal(converted.json.code, "SECURITY_CONNECTION_EXISTS");
+
+    const services = Object.values(context.store.snapshot().infrastructureServices);
+    assert.equal(services.filter(({ type }) => type === "security").length, 1);
+
+    // The existing connection can still be edited, and removed and re-added.
+    const moved = await request(context.port, `/api/v2/infrastructure/services/${first.json.id}`, {
+      method: "PUT",
+      ...authentication,
+      body: securityBody({ url: "https://security-2.test:8443" })
+    });
+    assert.equal(moved.status, 200, JSON.stringify(moved.json));
+    const removed = await request(context.port, `/api/v2/infrastructure/services/${first.json.id}`, {
+      method: "DELETE",
+      ...authentication
+    });
+    assert.equal(removed.status, 204, JSON.stringify(removed.json));
+    const again = await request(context.port, "/api/v2/infrastructure/services", {
+      method: "POST",
+      ...authentication,
+      body: securityBody()
+    });
+    assert.equal(again.status, 201, JSON.stringify(again.json));
   } finally {
     await stop(context);
   }

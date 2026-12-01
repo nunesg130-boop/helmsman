@@ -1,4 +1,4 @@
-# Helmsman v1.20.0
+# Helmsman v1.21.0
 
 Helmsman is a self-hosted operations center for a homelab's media services and infrastructure. It runs as one portable Linux container on Docker Desktop, Linux, macOS, compatible NAS platforms, AMD64, and ARM64.
 
@@ -14,6 +14,19 @@ Helmsman is a self-hosted operations center for a homelab's media services and i
 This Helmsman is the media and infrastructure dashboard in this repository. It
 is not affiliated with or derived from the existing Kubernetes project also
 named [Helmsman](https://github.com/mkubaczyk/helmsman).
+
+## v1.21.0
+
+**A Security workspace, and a security question for Helmy.** Helmsman can now connect to a helmsman-security engine and show what to fix, in plain words, in a new **Security** workspace. It is read only: Helmsman reads the engine's plan and never changes anything on it or on your machines.
+
+- **Overview** lists what to do next in four tiers: **Fix now**, **This week**, **Routine updates** and **Waiting on a fix**, each item marked **Quick** or **Takes work**. An item the engine could not confirm says **Unverified**; a number it cannot know shows as "unknown", never as 0.
+- **In Depth** covers machines, public routes, container images, unknowns, and exclusions and accepted risks, with version holds ending within 7 days called out.
+- **Mark done:** you can mark an item done. It then waits for a real scan to confirm it, and a mark never counts as fixed. A mark the scan contradicts, or that goes two days without a scan, is shown as such.
+- **Stale data is labelled.** If the engine stops reporting, the page says so and shows the last good plan as old, not current.
+- **Alerts:** a push notification (through your Home Assistant notify service) for a new or worse Fix now item, at most once per item per 7 days and with its own budget of 6 an hour, and one when the engine has been silent for 45 minutes, with one push on recovery. The first poll after setup records a baseline silently.
+- **Helmy** has a read-only `security_status` tool: it can give the posture, the counts and the top items with their ids, or one item's findings. It has no security actions, and the tool exists only while a security engine is connected.
+- **Setup:** add the engine under **Infrastructure → Connectors**. It needs an `https://` address, a pinned SHA-256 certificate fingerprint and the engine's read-only API token, which is stored encrypted and write-only. Every Security route is owner only.
+- **Demo:** `npm run demo` includes a stand-in engine with every tier, a waiting group and expiring holds; `npm run demo -- --stale-security` shows the stale banner, and `npm run demo -- --security-down` shows the outage banner over the last good data.
 
 ## v1.20.0
 
@@ -605,10 +618,11 @@ Helmsman's project-owned logging mark. Original generic VM/container workload
 drawings are also bundled. See
 [the asset notices](assets/services/THIRD_PARTY_NOTICES.md).
 
-Helmsman v1.20.0 combines built-in logging, optional Loki search, Portainer monitoring, a private persistent state/artwork cache, and a small, fixed set of confirmed recovery actions under Infrastructure with targeted media recovery actions and Helmsman's cluster-aware Proxmox model:
+Helmsman v1.21.0 combines built-in logging, optional Loki search, Portainer monitoring, a private persistent state/artwork cache, and a small, fixed set of confirmed recovery actions under Infrastructure with targeted media recovery actions and Helmsman's cluster-aware Proxmox model:
 
 - Media and Infrastructure are separate workspaces inside the same authenticated application, and only the selected workspace's navigation is shown;
 - the desktop sidebar collapses to an icon rail, remembers that preference, keeps its navigation scrollable at high browser zoom, and keeps its collapse control in the sidebar's brand row (under the brand mark when collapsed);
+- the **Security** workspace reads one helmsman-security engine through fixed read-only GET routes over pinned HTTPS with a bearer token; every Security route is owner only, and Helmsman has no security action, proxy or write route;
 - Infrastructure **Overview** contains only already-configured Proxmox and Portainer connections plus their current read-only signals, while the always-available categorized **Connectors** view owns supported-provider discovery, setup, and editing;
 - the Media workspace has dedicated **Overview**, **Discover**, **Library**, **Requests**, **Activity**, **Calendar**, **Health**, and **Connections** views; the legacy `#/home` URL redirects to canonical `#/overview`;
 - Media **Connections** groups every supported integration by purpose: media server, requests, media management, indexers, download clients, and subtitles;
@@ -651,7 +665,7 @@ Helmsman v1.20.0 combines built-in logging, optional Loki search, Portainer moni
 
 ## Deploy the published container
 
-Helmsman is distributed as the public Linux AMD64/ARM64 image `ghcr.io/nunesg130-boop/helmsman`. The `v1.20.0` Git tag runs the contracts and architecture smoke tests, publishes the version, `latest`, and full-commit image tags, and creates a GitHub Release containing ready-to-use `compose.yaml`, `container.env.example`, and `SHA256SUMS` assets. The release deployment files pin `ghcr.io/nunesg130-boop/helmsman` to the exact multi-architecture manifest digest (`@sha256:...`).
+Helmsman is distributed as the public Linux AMD64/ARM64 image `ghcr.io/nunesg130-boop/helmsman`. The `v1.21.0` Git tag runs the contracts and architecture smoke tests, publishes the version, `latest`, and full-commit image tags, and creates a GitHub Release containing ready-to-use `compose.yaml`, `container.env.example`, and `SHA256SUMS` assets. The release deployment files pin `ghcr.io/nunesg130-boop/helmsman` to the exact multi-architecture manifest digest (`@sha256:...`).
 
 Download those three files from the matching [GitHub Release](https://github.com/nunesg130-boop/helmsman/releases) into one directory, verify the two deployment files against `SHA256SUMS`, open a terminal there, and make sure Docker Desktop or Docker Engine is running. No source checkout, Dockerfile, Node.js installation, or server-side image build is required.
 
@@ -828,7 +842,7 @@ There is no vendor cloud, hosted account, telemetry, analytics, advertising, tra
 | `/data/cache/artwork/*.art` | Successful validated raster artwork only, keyed by connector revision and limited to 2,048 entries, 512 MiB total, 4 MiB per image, and 30 days |
 | In-memory operations snapshot | The current live or explicitly marked cached view model used by the UI; never raw responses |
 
-Saved credentials cannot be read back through the API. Each credential is bound to its connection's exact canonical destination; changing that URL requires a fresh credential, and offline URL tampering cannot redirect the old one. Replacing a credential overwrites it; removing a connection removes its encrypted credential. Proxmox token IDs and token secrets, Portainer access tokens, and Loki basic or bearer credentials are write-only just like media credentials. The monitor parses every response at a strict boundary and discards raw response bodies, headers, usernames, URLs, credentials, and unbounded error text. The authenticated UI receives only the normalized media fields needed for the desktop workflow, including bounded titles, provider identifiers, current states, progress, dates, and sanitized queue errors. Jellyfin Now Playing reads only the bounded current media item and play state; user, device, client, network, and stream-session metadata are discarded. The current normalized snapshot and successful validated artwork can be persisted only in the separate bounded `/data/cache` area; neither is added to `state.json`, and cached state cannot authorize a control action.
+Saved credentials cannot be read back through the API. Each credential is bound to its connection's exact canonical destination; changing that URL requires a fresh credential, and offline URL tampering cannot redirect the old one. Replacing a credential overwrites it; removing a connection removes its encrypted credential. Proxmox token IDs and token secrets, Portainer access tokens, the security engine's read-only token, and Loki basic or bearer credentials are write-only just like media credentials. The monitor parses every response at a strict boundary and discards raw response bodies, headers, usernames, URLs, credentials, and unbounded error text. The authenticated UI receives only the normalized media fields needed for the desktop workflow, including bounded titles, provider identifiers, current states, progress, dates, and sanitized queue errors. Jellyfin Now Playing reads only the bounded current media item and play state; user, device, client, network, and stream-session metadata are discarded. The current normalized snapshot and successful validated artwork can be persisted only in the separate bounded `/data/cache` area; neither is added to `state.json`, and cached state cannot authorize a control action.
 
 The built-in journal stores only a fixed event schema: timestamp, severity,
 category, outcome, and bounded identifiers or safe status codes when relevant.
@@ -859,7 +873,7 @@ Helmsman is not a general-purpose proxy. Every outbound request must pass all of
 
 The image runs as UID/GID 10001 with a read-only root filesystem, all Linux capabilities dropped, `no-new-privileges`, bounded memory/PIDs/CPU, no Docker socket, and no host network. The fixed action routes use only saved upstream API credentials and do not grant Helmsman SSH, a shell, a hypervisor console, a generic Docker API, or host-filesystem access.
 
-Monitoring and probes remain fixed read-only GET routes. Actions are separate requests built from fixed method, path, query, and body templates and gated by an accessible Helmsman confirmation dialog. The target and current revision are checked again after approval before dispatch. The browser selects only a supported action and a current normalized record; it cannot supply an arbitrary upstream path or request body. Helmsman exposes no general media-service, Proxmox, Portainer, Loki, or Docker API proxy and no generic delete, remove, force-stop, reset, kill, or bulk action. Its sole removal path is the exact confirmed blocked-queue recovery described below.
+Monitoring and probes remain fixed read-only GET routes. Actions are separate requests built from fixed method, path, query, and body templates and gated by an accessible Helmsman confirmation dialog. The target and current revision are checked again after approval before dispatch. The browser selects only a supported action and a current normalized record; it cannot supply an arbitrary upstream path or request body. Helmsman exposes no general media-service, Proxmox, Portainer, Loki, security-engine, or Docker API proxy and no generic delete, remove, force-stop, reset, kill, or bulk action. Its sole removal path is the exact confirmed blocked-queue recovery described below.
 
 ## Media and Infrastructure workspaces
 

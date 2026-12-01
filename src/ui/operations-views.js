@@ -56,7 +56,8 @@ const SERVICE_COPY = Object.freeze({
   prowlarr: { name: "Prowlarr", role: "Indexer search" },
   qbittorrent: { name: "qBittorrent", role: "Download client" },
   bazarr: { name: "Bazarr", role: "Subtitle coverage" },
-  portainer: { name: "Portainer", role: "Container infrastructure" }
+  portainer: { name: "Portainer", role: "Container infrastructure" },
+  security: { name: "Helmsman Security engine", role: "Security posture and fix plan" }
 });
 
 // Public builds use a reviewed local icon only where its provenance and
@@ -108,6 +109,12 @@ const SERVICE_ICON_ASSETS = Object.freeze({
     path: "./assets/services/portainer.svg",
     width: 168,
     height: 219
+  }),
+  // Helmsman's own shield, not a third-party mark.
+  security: Object.freeze({
+    path: "./assets/services/security.svg",
+    width: 64,
+    height: 64
   })
 });
 
@@ -245,7 +252,9 @@ export function serviceIconMarkup(serviceId, fallback = "?") {
     ? "proxmox"
     : candidate.startsWith("portainer-")
       ? "portainer"
-      : candidate;
+      : candidate.startsWith("security-")
+        ? "security"
+        : candidate;
   const key = Object.prototype.hasOwnProperty.call(SERVICE_ICON_ASSETS, prefixedKey) ? prefixedKey : "";
   if (key) {
     const asset = SERVICE_ICON_ASSETS[key];
@@ -453,6 +462,7 @@ function normalizeIncident(value, index, services = []) {
       || currentService?.role === "Container infrastructure"
       || service.id.startsWith("proxmox-")
       || service.id.startsWith("portainer-")
+      || service.id.startsWith("security-")
       ? "infrastructure"
       : "media",
     capability,
@@ -507,6 +517,7 @@ function normalizeRecovery(value, index, services = []) {
       || currentService?.role === "Container infrastructure"
       || service.id.startsWith("proxmox-")
       || service.id.startsWith("portainer-")
+      || service.id.startsWith("security-")
       ? "infrastructure"
       : "media",
     capability: humanizeIdentifier(own(source, "capability"), "Service check"),

@@ -84,6 +84,19 @@ test("the demo configures itself and every fake service reports healthy", { time
 
     assert.equal(snapshot.json.infrastructure.state, "healthy");
     assert.equal(snapshot.json.infrastructure.targetCount, 1);
+    const engine = snapshot.json.infrastructure.services.find(({ type }) => type === "security");
+    assert.equal(engine?.state, "healthy", "the demo security engine reports a current plan");
+    assert.equal(engine.connectionState, "connected");
+    const plan = await request(demo, "/api/v2/security/plan", "GET", undefined, auth);
+    assert.equal(plan.status, 200, JSON.stringify(plan.json));
+    const planItems = plan.json.engine.items;
+    assert.deepEqual([...new Set(planItems.map(({ tier }) => tier))].sort(), [1, 2, 3], "the demo plan has every tier");
+    assert.deepEqual([...new Set(planItems.map(({ effort }) => effort))].sort(), ["quick", "work"]);
+    assert.ok(planItems.some(({ state }) => state === "unverified"), "one item is unverified");
+    assert.ok(plan.json.engine.waiting.length > 0, "a waiting group is listed");
+    assert.equal(plan.json.engine.stale, false);
+    const holds = await request(demo, "/api/v2/security/holds", "GET", undefined, auth);
+    assert.ok(holds.json.engine.items.some(({ expiringSoon }) => expiringSoon), "a hold ends within 7 days");
 
     const manual = await request(demo, "/api/v2/manual", "GET", undefined, auth);
     assert.match(manual.json.manual.markdown, /^# Homelab manual/u);
@@ -315,6 +328,88 @@ test("debug logging records checks and requests, can be downloaded, and turns of
     const countBefore = (await request(demo, "/api/v2/logs?category=request&limit=200", "GET", undefined, auth)).json.entries.length;
     await request(demo, "/api/v2/operations/refresh", "POST", {}, auth);
     assert.equal((await request(demo, "/api/v2/logs?category=request&limit=200", "GET", undefined, auth)).json.entries.length, countBefore, "nothing more at the normal level");
+  } finally {
+    await demo.stop();
+  }
+});
+
+test("the demo security engine can report a stale plan", { timeout: 60_000 }, async () => {
+  const demo = await startDemo({ port: 0, staleSecurity: true });
+  try {
+    const login = await request(demo, "/api/v2/auth/jellyfin/login", "POST", {
+      username: demo.username,
+      password: demo.password,
+      deviceName: "Stale test",
+      origin: demo.origin
+    });
+    const auth = { cookie: String(login.headers["set-cookie"][0]).split(";", 1)[0], csrf: login.json.csrfToken };
+    const plan = await request(demo, "/api/v2/security/plan", "GET", undefined, auth);
+    assert.equal(plan.status, 200, JSON.stringify(plan.json));
+    assert.equal(plan.json.engine.stale, true);
+  } finally {
+    await demo.stop();
+  }
+});
+
+async function demoOwner(demo, deviceName) {
+  const login = await request(demo, "/api/v2/auth/jellyfin/login", "POST", {
+    username: demo.username,
+    password: demo.password,
+    deviceName,
+    origin: demo.origin
+  });
+  assert.equal(login.status, 201, JSON.stringify(login.json));
+  return { cookie: String(login.headers["set-cookie"][0]).split(";", 1)[0], csrf: login.json.csrfToken };
+}
+
+test("the demo security engine can be down, with Helmsman's last good data under the banner", { timeout: 60_000 }, async () => {
+  const demo = await startDemo({ port: 0, securityDown: true });
+  try {
+    const auth = await demoOwner(demo, "Security down test");
+    const plan = await request(demo, "/api/v2/security/plan", "GET", undefined, auth);
+    assert.equal(plan.status, 200, JSON.stringify(plan.json));
+    assert.equal(plan.json.available, false, "the engine is not reporting");
+    assert.equal(plan.json.reason, "UNREACHABLE");
+    assert.equal(typeof plan.json.lastGoodAt, "string", "Helmsman still has its last good plan");
+    assert.ok(Number.isFinite(Date.parse(plan.json.lastGoodAt)));
+    assert.ok(plan.json.engine.items.length > 0, "the last good plan is served, marked unavailable");
+    const holds = await request(demo, "/api/v2/security/holds", "GET", undefined, auth);
+    assert.equal(holds.json.available, false);
+    assert.ok(holds.json.engine.items.length > 0);
+    const machines = await request(demo, "/api/v2/security/in-depth/machines?page=1&pageSize=200", "GET", undefined, auth);
+    assert.equal(machines.json.available, false);
+    assert.ok(machines.json.engine.items.length > 0, "In Depth's machine list has last good data too");
+    // No mark is made against last good data.
+    const mark = await request(demo, "/api/v2/security/marks", "POST", { itemId: plan.json.engine.items[0].id, evidenceAt: plan.json.engine.items[0].evidenceAt }, auth);
+    assert.equal(mark.status, 409, JSON.stringify(mark.json));
+    assert.equal(mark.json.code, "SECURITY_PLAN_UNAVAILABLE");
+  } finally {
+    await demo.stop();
+  }
+});
+
+test("the demo security engine answers machine detail like a real asset", { timeout: 60_000 }, async () => {
+  const demo = await startDemo({ port: 0 });
+  try {
+    const auth = await demoOwner(demo, "Asset test");
+    const machine = await request(demo, "/api/v2/security/in-depth/machine/lxc-db", "GET", undefined, auth);
+    assert.equal(machine.status, 200, JSON.stringify(machine.json));
+    assert.equal(machine.json.available, true, JSON.stringify(machine.json));
+    const detail = machine.json.engine;
+    assert.equal(detail.asset.assetKey, "lxc-db");
+    assert.equal(detail.asset.name, "Database host");
+    assert.equal(detail.asset.class, "lxc");
+    const states = new Set(detail.checks.map(({ state }) => state));
+    for (const state of ["issue", "unknown", "ok"]) assert.ok(states.has(state), `a ${state} check is listed`);
+    assert.ok(detail.checks.every(({ assetKey, checkId, reason }) => assetKey === "lxc-db" && checkId && typeof reason === "string"));
+    assert.ok(detail.software.length > 0);
+    assert.ok(detail.containers.items.some(({ name }) => name === "postgres"));
+    const findings = await request(demo, "/api/v2/security/in-depth/vulnerabilities?asset=vm-media&limit=20&offset=0", "GET", undefined, auth);
+    assert.equal(findings.json.available, true, JSON.stringify(findings.json));
+    assert.ok(findings.json.engine.items.length > 0);
+    assert.ok(findings.json.engine.items.every(({ assetKey }) => assetKey === "vm-media"));
+    const unknown = await request(demo, "/api/v2/security/in-depth/machine/no-such-machine", "GET", undefined, auth);
+    assert.equal(unknown.json.available, false, "an unknown machine is not invented");
   } finally {
     await demo.stop();
   }

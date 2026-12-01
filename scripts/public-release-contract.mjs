@@ -15,6 +15,7 @@ const serviceIconAssets = Object.freeze([
   Object.freeze({ service: "Proxmox", file: "proxmox.png", width: 536, height: 465, hash: "aabecd536afb7f96b2916b88bd9b9cad8a0feb22a8ddf48f6504ba4b84b9d649", format: "png" }),
   Object.freeze({ service: "qBittorrent", file: "qbittorrent.svg", width: 1024, height: 1024, hash: "f96f40f70830e245cc184291d1173aa705b68b0865970b44aa1ee63350bcb9c2", format: "svg", viewBox: "0 0 1024 1024" }),
   Object.freeze({ service: "Radarr", file: "radarr.svg", width: 512, height: 512, hash: "4767088c158c5507957232782f491ad1c3a048c013ce04d58da81148158a89b3", format: "svg", viewBox: "0 0 512 512", auditedInlineStyle: true }),
+  Object.freeze({ service: "Security engine", file: "security.svg", width: 64, height: 64, hash: "1b30d47d66f9c9e512f80bb34753e41b5684cf3c3a58ee5ffa3dcee715e92558", format: "svg", viewBox: "0 0 64 64" }),
   Object.freeze({ service: "Seerr", file: "seerr.svg", width: 96, height: 96, hash: "b12e5dfd641d961cfb68360da33fe28873b95ea9b64c23233d5b87a37cbfa4c4", format: "svg", viewBox: "0 0 96 96", auditedStyleElement: true }),
   Object.freeze({ service: "Sonarr", file: "sonarr.svg", width: 512, height: 512, hash: "a5debe565281eb16b746d75b9ce72e22f2fb15c19b4f55428fdf62b84be79306", format: "svg", viewBox: "0 0 512 512", auditedInlineStyle: true })
 ]);
@@ -45,7 +46,7 @@ function jpegDimensions(contents) {
 }
 
 const packageJson = JSON.parse(read("package.json"));
-assert.equal(packageJson.version, "1.20.0", "the public release must use the selected SemVer");
+assert.equal(packageJson.version, "1.21.0", "the public release must use the selected SemVer");
 assert.equal(packageJson.license, "AGPL-3.0-only", "package metadata must declare the source license");
 assert.equal(packageJson.private, true, "the package must remain protected from accidental npm publication");
 assert.equal(packageJson.repository?.url, "https://github.com/nunesg130-boop/helmsman.git");
@@ -54,8 +55,8 @@ const readme = read("README.md");
 const securityPolicy = read("SECURITY.md");
 const deploymentGuide = read("deploy/DOCKER.md");
 const browserAccessDocumentation = `${readme}\n${securityPolicy}\n${deploymentGuide}`;
-assert.match(readme, /^# Helmsman v1[.]20[.]0$/mu, "the public README must identify the stable release");
-assert.match(readme, /`v1[.]20[.]0` Git tag[\s\S]*?version, `latest`, and full-commit image tags/iu);
+assert.match(readme, /^# Helmsman v1[.]21[.]0$/mu, "the public README must identify the stable release");
+assert.match(readme, /`v1[.]21[.]0` Git tag[\s\S]*?version, `latest`, and full-commit image tags/iu);
 assert.match(readme, /## v1[.]1[.]0[\s\S]*?built-in Helmsman journal[\s\S]*?Loki Explorer/iu);
 assert.doesNotMatch(readme, /unreleased logging preview|Logging development preview/iu);
 assert.match(browserAccessDocumentation, /exact (?:enabled )?Jellyfin administrator/iu);
@@ -84,6 +85,7 @@ for (const required of [
   "assets/services/proxmox.png",
   "assets/services/qbittorrent.svg",
   "assets/services/radarr.svg",
+  "assets/services/security.svg",
   "assets/services/seerr.svg",
   "assets/services/sonarr.svg",
   "assets/services/licenses/GPL-2.0.txt",
@@ -185,10 +187,11 @@ assert.deepEqual(
     "proxmox.png",
     "qbittorrent.svg",
     "radarr.svg",
+    "security.svg",
     "seerr.svg",
     "sonarr.svg"
   ],
-  "public source must contain exactly the reviewed nine-icon service inventory and its notices"
+  "public source must contain exactly the reviewed ten-icon service inventory and its notices"
 );
 assert.deepEqual(
   readdirSync(join(root, "assets/services/licenses")).sort(),

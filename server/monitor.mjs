@@ -798,7 +798,7 @@ function publicInfrastructureTarget(result) {
 
 function normalizeInfrastructureServiceResult(service, result, checkedAt, measuredLatency, acknowledgements = null) {
   const serviceId = String(service.id || "").toLowerCase();
-  const type = service?.type === "loki" ? "loki" : "portainer";
+  const type = ["loki", "security"].includes(service?.type) ? service.type : "portainer";
   const monitorId = `${type}-${serviceId}`;
   const normalized = normalizeProbeResult(monitorId, result, checkedAt, measuredLatency, null, acknowledgements);
   const sourceChecks = Array.isArray(result?.checks) ? result.checks.slice(0, MAX_CHECKS_PER_SERVICE) : [];
@@ -822,7 +822,11 @@ function normalizeInfrastructureServiceResult(service, result, checkedAt, measur
       ? service.targetRevision
       : null,
     type,
-    displayName: safeDisplayText(service.displayName, type === "loki" ? "Loki" : "Portainer", 80),
+    displayName: safeDisplayText(
+      service.displayName,
+      type === "loki" ? "Loki" : type === "security" ? "Security engine" : "Portainer",
+      80
+    ),
     capabilities,
     reports,
     inventory: type === "portainer" ? normalizePortainerInventory(result?.inventory) : {}
@@ -1702,7 +1706,7 @@ export class OperationsMonitor {
           || candidate.monitoringEnabled === false) continue;
         const id = typeof candidate.id === "string" ? candidate.id.toLowerCase() : "";
         if (!UUID.test(id)
-          || !["portainer", "loki"].includes(candidate.type)
+          || !["portainer", "loki", "security"].includes(candidate.type)
           || seenServiceIds.has(id)
           || typeof candidate.displayName !== "string") continue;
         seenServiceIds.add(id);

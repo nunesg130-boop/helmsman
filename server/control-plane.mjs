@@ -18,6 +18,7 @@ import {
 } from "./session-auth.mjs";
 import { tokenMatches } from "./state.mjs";
 import { isReportId } from "./acknowledgements.mjs";
+import { isSecurityItemId } from "./security-marks.mjs";
 import { DEFAULT_UI_THEME, UI_THEMES, isCardId, isUiTheme } from "./ui-preferences.mjs";
 import { LaunchpadIconError, MAX_ICON_BYTES } from "./launchpad-icons.mjs";
 import { LaunchpadStoreError } from "./launchpad-store.mjs";
@@ -26,6 +27,8 @@ import { MANUAL_LIMITS } from "./manual.mjs";
 import { NETWORK_MAP_LIMITS } from "./network-map.mjs";
 import { resolveLimits } from "./limits.mjs";
 import { DIAGNOSTICS_LIMITS, recentOutput } from "./diagnostics.mjs";
+import { authorizeSecurityRoute, SecurityError } from "./security.mjs";
+import { createSecurityCache, SECURITY_CACHE_TTL_MS } from "./security-cache.mjs";
 
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 // The largest body any route may ask for: a Self-test question file (1 MB) in JSON.
@@ -246,8 +249,39 @@ export const INFRASTRUCTURE_SERVICE_DEFINITIONS = Object.freeze({
         ])
       })
     ])
+  }),
+  // The helmsman-security engine. One connection per Helmsman, HTTPS with a
+  // pinned leaf certificate only, and the engine's read-only bearer token.
+  security: Object.freeze({
+    name: "Helmsman Security engine",
+    role: "Security posture and fix plan",
+    category: "observability",
+    authMode: "bearer",
+    credentialFields: Object.freeze(["token"]),
+    credentials: Object.freeze([
+      Object.freeze({
+        id: "token",
+        label: "API token",
+        hint: "The engine's read-only API token. Stored encrypted and sent only to the engine."
+      })
+    ]),
+    authOptions: Object.freeze([
+      Object.freeze({
+        id: "bearer",
+        label: "Bearer token",
+        credentialFields: Object.freeze(["token"])
+      })
+    ])
   })
 });
+
+const MAX_SECURITY_SERVICES = 1;
+
+function infrastructureServiceCredentialPrompt(type) {
+  if (type === "portainer") return "Enter the Portainer access token.";
+  if (type === "security") return "Enter the security engine's read-only API token.";
+  return "Enter the Loki authentication credential.";
+}
 
 export class ControlPlaneError extends Error {
   constructor(status, code, message) {
@@ -541,10 +575,7 @@ function normalizeInfrastructureServiceTenant(type, value, previous = null) {
 
 function normalizeInfrastructureServiceCredentials(type, authMode, value) {
   const fields = infrastructureServiceCredentialFields(type, authMode);
-  const submitted = requirePlainObject(
-    value,
-    type === "portainer" ? "Enter the Portainer access token." : "Enter the Loki authentication credential."
-  );
+  const submitted = requirePlainObject(value, infrastructureServiceCredentialPrompt(type));
   requireExactKeys(submitted, fields);
   if (fields.length === 0) return {};
   if (type === "portainer") {
@@ -576,7 +607,9 @@ function normalizeInfrastructureServiceCredentials(type, authMode, value) {
   if (typeof token !== "string"
     || Buffer.byteLength(token, "utf8") > 4_096
     || !LOKI_BEARER_TOKEN.test(token)) {
-    fail(400, "INVALID_CREDENTIAL", "Enter a valid Loki bearer token.");
+    fail(400, "INVALID_CREDENTIAL", type === "security"
+      ? "Enter a valid security engine API token."
+      : "Enter a valid Loki bearer token.");
   }
   const credentials = { token: Buffer.from(token, "utf8") };
   submitted.token = undefined;
@@ -606,6 +639,19 @@ function normalizeInfrastructureTls(body, previous = null) {
 
 function normalizeInfrastructureServiceTls(type, target, authMode, body, previous = null) {
   if (type === "portainer") return normalizeInfrastructureTls(body, previous);
+  if (type === "security") {
+    // The engine is only ever reached over HTTPS with its pinned leaf
+    // certificate. System trust is refused rather than silently upgraded.
+    if (target.protocol !== "https:") {
+      fail(400, "HTTPS_REQUIRED", "The security engine connection must use HTTPS.");
+    }
+    const tlsMode = body.tlsMode === undefined ? "pinned" : body.tlsMode;
+    if (tlsMode !== "pinned") {
+      fail(400, "INVALID_TLS_MODE", "The security engine connection requires a pinned certificate fingerprint.");
+    }
+    const samePrevious = previous?.type === "security" ? previous : null;
+    return normalizeInfrastructureTls({ ...body, tlsMode: "pinned" }, samePrevious);
+  }
   if (target.protocol === "http:") {
     if (authMode !== "none") {
       fail(400, "HTTPS_REQUIRED", "Loki basic and bearer authentication require HTTPS.");
@@ -1126,6 +1172,13 @@ export async function createControlPlane(options) {
   const executeLokiRead = typeof options.executeLokiRead === "function"
     ? options.executeLokiRead
     : null;
+  const executeSecurityRead = typeof options.executeSecurityRead === "function"
+    ? options.executeSecurityRead
+    : null;
+  // Tests shorten this; the browser API otherwise keeps engine reads for 60 s.
+  const securityCacheTtlMs = Number.isSafeInteger(options.securityCacheTtlMs) && options.securityCacheTtlMs >= 0
+    ? options.securityCacheTtlMs
+    : SECURITY_CACHE_TTL_MS;
   const diagnostics = options.diagnostics && typeof options.diagnostics.settings === "function" ? options.diagnostics : null;
   const eventJournal = options.eventJournal
     && typeof options.eventJournal.query === "function"
@@ -1160,6 +1213,15 @@ export async function createControlPlane(options) {
     && typeof options.acknowledgements.add === "function"
     && typeof options.acknowledgements.remove === "function"
       ? options.acknowledgements
+      : null;
+  // The security watcher's status, set by the broker once the watcher
+  // exists. Without one, alerts are off.
+  let securityAlertsStatus = typeof options.securityAlertsStatus === "function" ? options.securityAlertsStatus : null;
+  const securityMarkStore = options.securityMarks
+    && typeof options.securityMarks.add === "function"
+    && typeof options.securityMarks.remove === "function"
+    && typeof options.securityMarks.reconcile === "function"
+      ? options.securityMarks
       : null;
   const launchpadStore = options.launchpad
     && typeof options.launchpad.snapshot === "function"
@@ -3706,11 +3768,16 @@ export async function createControlPlane(options) {
 
   function parseInfrastructureServiceUrl(type, value) {
     if (typeof value !== "string") {
-      fail(400, "INVALID_TARGET", type === "loki" ? "Enter one Loki HTTP or HTTPS URL." : "Enter one Portainer HTTPS URL.");
+      fail(400, "INVALID_TARGET", type === "loki"
+        ? "Enter one Loki HTTP or HTTPS URL."
+        : type === "security" ? "Enter the security engine's HTTPS URL." : "Enter one Portainer HTTPS URL.");
     }
     const target = parseServiceUrl(value);
     if (type === "portainer" && target.protocol !== "https:") {
       fail(400, "HTTPS_REQUIRED", "Portainer infrastructure services must use HTTPS.");
+    }
+    if (type === "security" && target.protocol !== "https:") {
+      fail(400, "HTTPS_REQUIRED", "The security engine connection must use HTTPS.");
     }
     return target;
   }
@@ -3767,6 +3834,17 @@ export async function createControlPlane(options) {
         }
 
         const type = normalizeInfrastructureServiceType(body.type === undefined ? previous?.type : body.type);
+        if (type === "security") {
+          const otherEngines = Object.values(state.infrastructureServices || {})
+            .filter((service) => service.type === "security" && service.id !== previous?.id);
+          if (otherEngines.length >= MAX_SECURITY_SERVICES) {
+            fail(
+              409,
+              "SECURITY_CONNECTION_EXISTS",
+              "Only one security engine connection is supported. Edit or remove the existing one first."
+            );
+          }
+        }
         const displayName = safeInfrastructureDisplayName(
           body.displayName === undefined ? previous?.displayName : body.displayName
         );
@@ -3799,9 +3877,7 @@ export async function createControlPlane(options) {
         if (requiredCredentialFields.length > 0
           && (!previous || securityChanged || !hadCredential)
           && !submittedCredentials) {
-          fail(400, "CREDENTIAL_REQUIRED", type === "portainer"
-            ? "Enter the Portainer access token."
-            : "Enter the Loki authentication credential.");
+          fail(400, "CREDENTIAL_REQUIRED", infrastructureServiceCredentialPrompt(type));
         }
 
         const retainingDestination = Boolean(previous && !securityChanged && !submittedCredentials);
@@ -3843,6 +3919,7 @@ export async function createControlPlane(options) {
           tlsMode: tls.tlsMode,
           certificateFingerprint: tls.certificateFingerprint,
           ...(type === "loki" ? { authMode, tenantId } : {}),
+          ...(type === "security" ? { authMode } : {}),
           approvedHostCidrs,
           createdAt: previous?.createdAt || now,
           updatedAt: now
@@ -4039,9 +4116,7 @@ export async function createControlPlane(options) {
     const tls = normalizeInfrastructureServiceTls(type, target, authMode, body);
     const requiredCredentialFields = infrastructureServiceCredentialFields(type, authMode);
     if (requiredCredentialFields.length > 0 && body.credentials === undefined) {
-      fail(400, "CREDENTIAL_REQUIRED", type === "portainer"
-        ? "Enter the Portainer access token."
-        : "Enter the Loki authentication credential.");
+      fail(400, "CREDENTIAL_REQUIRED", infrastructureServiceCredentialPrompt(type));
     }
     const credentials = body.credentials === undefined
       ? {}
@@ -4155,6 +4230,311 @@ export async function createControlPlane(options) {
       targetId: service.id
     });
     sendJson(response, 200, result);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Security engine, browser side. Fixed GET routes under /api/v2/security/
+  // map onto the engine's fixed route table; browser query parameters are
+  // validated by authorizeSecurityRoute and nothing else is forwarded. Every
+  // engine failure becomes a `reason` code next to the last good body (or
+  // null), so the browser never mistakes stale data for current.
+
+  // Codes the browser may see as `reason`. Anything else is ENGINE_ERROR.
+  const SECURITY_FAILURE_REASONS = new Set([
+    "UNREACHABLE",
+    "TLS_PIN_MISMATCH",
+    "PIN_NOT_CONFIGURED",
+    "UNAUTHORIZED",
+    "UPSTREAM_ERROR",
+    "TOO_LARGE",
+    "INVALID_TARGET",
+    "INVALID_PARAMETERS",
+    "HTTPS_REQUIRED",
+    "TARGET_NOT_ALLOWED",
+    "TARGET_ADDRESS_CHANGED",
+    "DNS_MIXED_POLICY",
+    "DNS_FAILED",
+    "BROKER_BUSY",
+    "TARGET_CHANGED",
+    "CREDENTIAL_NOT_CONFIGURED",
+    "CREDENTIAL_STORE_UNAVAILABLE"
+  ]);
+
+  function describeSecurityFailure(error) {
+    const reason = typeof error?.code === "string" && SECURITY_FAILURE_REASONS.has(error.code)
+      ? error.code
+      : "ENGINE_ERROR";
+    const status = error?.upstreamStatus;
+    return reason === "UPSTREAM_ERROR" && Number.isSafeInteger(status) && status >= 100 && status <= 599
+      ? { reason, upstreamStatus: status }
+      : { reason };
+  }
+
+  const securityCache = createSecurityCache({ ttlMs: securityCacheTtlMs, describeFailure: describeSecurityFailure });
+
+  const SECURITY_IN_DEPTH_SECTIONS = Object.freeze({
+    machines: "assets",
+    routes: "exposure",
+    images: "images",
+    unknowns: "unknowns",
+    issues: "issues",
+    vulnerabilities: "vulnerabilities"
+  });
+
+  // Maps a browser path to an engine route id and the parameters the path
+  // itself carries. Returns null for any other path under /api/v2/security/.
+  function securityBrowserRoute(pathname) {
+    if (pathname === "/api/v2/security/plan") return { routeId: "plan", pathParameters: {} };
+    if (pathname === "/api/v2/security/holds") return { routeId: "holds", pathParameters: {} };
+    const planItem = pathname.match(/^\/api\/v2\/security\/plan\/([^/]+)$/u);
+    if (planItem) return { routeId: "planItem", pathParameters: { id: planItem[1] } };
+    const section = pathname.match(/^\/api\/v2\/security\/in-depth\/([a-z]+)$/u);
+    if (section && Object.hasOwn(SECURITY_IN_DEPTH_SECTIONS, section[1])) {
+      return { routeId: SECURITY_IN_DEPTH_SECTIONS[section[1]], pathParameters: {} };
+    }
+    const machine = pathname.match(/^\/api\/v2\/security\/in-depth\/machine\/([^/]+)$/u);
+    if (machine) {
+      let key;
+      try {
+        key = decodeURIComponent(machine[1]);
+      } catch {
+        fail(400, "INVALID_PARAMETERS", "Enter a valid asset key.");
+      }
+      return { routeId: "asset", pathParameters: { key } };
+    }
+    return null;
+  }
+
+  // Query parameters as one plain record: each key at most once, and never a
+  // key the path already supplies. authorizeSecurityRoute decides the rest.
+  function securityQueryParameters(url, pathParameters) {
+    const parameters = {};
+    for (const [key, value] of url.searchParams) {
+      if (Object.hasOwn(parameters, key) || Object.hasOwn(pathParameters, key)) {
+        fail(400, "INVALID_PARAMETERS", "The security query contains a repeated or unsupported parameter.");
+      }
+      parameters[key] = value;
+    }
+    return { ...parameters, ...pathParameters };
+  }
+
+  function securityConnection() {
+    const state = stateStore.snapshot();
+    const service = Object.values(state.infrastructureServices || {})
+      .find((candidate) => candidate?.type === "security") || null;
+    return { state, service };
+  }
+
+  function unavailableSecurity(reason) {
+    return { available: false, reason, fetchedAt: null, lastGoodAt: null, engine: null };
+  }
+
+  // The shared handler for every /api/v2/security/* request, whatever the
+  // subpath: it authenticates before any routing, so an unknown or malformed
+  // path is refused with 401 to a caller without a session.
+  async function securityRead(request, response, url) {
+    // Owner gate. Every signed-in session is the owner today, so a valid
+    // session is enough. When viewer accounts exist, this is the place that
+    // must also require the owner role: security findings are owner-only.
+    // Like every other read, it does not need a fresh Jellyfin check, so a
+    // Jellyfin outage does not take the Security tab down with it.
+    await authenticate(request, { requireCsrf: false, requireFresh: false });
+    if (request.method !== "GET") fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
+    const route = securityBrowserRoute(url.pathname);
+    if (!route) fail(404, "NOT_FOUND", "Not found.");
+    const parameters = securityQueryParameters(url, route.pathParameters);
+    let authorized;
+    try {
+      authorized = authorizeSecurityRoute(route.routeId, "GET", parameters);
+    } catch (error) {
+      if (error instanceof SecurityError) fail(error.status, error.code, error.message);
+      throw error;
+    }
+    const respond = (result) => sendJson(response, 200, authorized.routeId === "plan"
+      ? { ...withSecurityMarks(result), alerts: securityAlertsView() }
+      : result);
+    const { state, service } = securityConnection();
+    if (!service || service.enabled === false) {
+      respond(unavailableSecurity("NOT_CONFIGURED"));
+      return;
+    }
+    if (!executeSecurityRead) {
+      respond(unavailableSecurity("ENGINE_ERROR"));
+      return;
+    }
+    respond(await loadSecurityRoute(state, service, authorized, parameters));
+  }
+
+  // One engine read through the last-good cache. Never rejects for an engine
+  // failure; see createSecurityCache.
+  function loadSecurityRoute(state, service, authorized, parameters) {
+    const key = `${service.id}:${service.targetRevision}:${authorized.routeId}:${authorized.path}`;
+    const pinned = authorized.routeId === "plan" || authorized.routeId === "holds";
+    return securityCache.get(key, async () => {
+      const startedAt = Date.now();
+      try {
+        const target = parseInfrastructureServiceUrl(service.type, service.url);
+        const targetResolution = await resolveAndAuthorizeTarget(target, state.policy, {
+          lookup,
+          approvedHostCidrs: service.approvedHostCidrs || []
+        });
+        const engine = await useInfrastructureServiceCredentials(service.id, service, (credentials) => (
+          executeSecurityRead({
+            service,
+            target,
+            targetResolution,
+            credentials,
+            routeId: authorized.routeId,
+            parameters: Object.freeze({ ...parameters })
+          })
+        ));
+        recordEvent({
+          level: "info",
+          category: "connector",
+          event: "security_read",
+          outcome: "succeeded",
+          service: "security",
+          operation: authorized.routeId,
+          targetType: "infrastructure_service",
+          targetId: service.id,
+          durationMs: Math.min(Math.max(Date.now() - startedAt, 0), 3_600_000)
+        });
+        return engine;
+      } catch (error) {
+        recordEvent({
+          level: "warn",
+          category: "connector",
+          event: "security_read",
+          outcome: "failed",
+          service: "security",
+          operation: authorized.routeId,
+          code: describeSecurityFailure(error).reason,
+          targetType: "infrastructure_service",
+          targetId: service.id,
+          durationMs: Math.min(Math.max(Date.now() - startedAt, 0), 3_600_000)
+        });
+        throw error;
+      }
+    }, { pinned });
+  }
+
+  // A server-side engine read for Helmsman's own use (the security watcher):
+  // the same route table, connection and last-good cache as the browser
+  // routes, with no session and no done-mark reconciliation. Engine failures
+  // resolve as `available: false`; only a route the table refuses rejects.
+  async function readSecurityRoute(routeId, parameters = {}) {
+    const authorized = authorizeSecurityRoute(routeId, "GET", parameters);
+    const { state, service } = securityConnection();
+    if (!service || service.enabled === false) return unavailableSecurity("NOT_CONFIGURED");
+    if (!executeSecurityRead) return unavailableSecurity("ENGINE_ERROR");
+    return loadSecurityRoute(state, service, authorized, parameters);
+  }
+
+  // Whether a security engine is configured and enabled, whatever its
+  // connection state (Helmy's security_status tool is offered on this).
+  function securityConfigured() {
+    try {
+      const { service } = securityConnection();
+      return Boolean(service) && service.enabled !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  // `alerts` beside the plan: { off: false } only when the watcher says alerts
+  // are on. Off says why: NO_NOTIFY when no Home Assistant notify target is
+  // set up, UNAVAILABLE when there is no watcher or its status can't be read.
+  function securityAlertsView() {
+    if (!securityAlertsStatus) return { off: true, reason: "UNAVAILABLE" };
+    let status;
+    try {
+      status = securityAlertsStatus();
+    } catch {
+      return { off: true, reason: "UNAVAILABLE" };
+    }
+    if (status?.off === false) return { off: false };
+    return status?.off === true ? { off: true, reason: "NO_NOTIFY" } : { off: true, reason: "UNAVAILABLE" };
+  }
+
+  // The owner's done-marks, reconciled against this plan response and added
+  // beside it as `marks`. The cached engine body is shared between responses,
+  // so it is never modified: the response is a shallow copy and marks live
+  // only in their own field. A response that is not current engine evidence
+  // (engine unavailable, even with a last good body) reconciles against
+  // nothing, so no mark confirms or lapses on old data.
+  // `marks` is null when the marks are unknown (store unavailable or failed),
+  // never an empty list that would read as "nothing marked".
+  function withSecurityMarks(result) {
+    if (!securityMarkStore) return { ...result, marks: null };
+    const current = result.available === true && result.engine ? result.engine : null;
+    try {
+      return { ...result, marks: Object.fromEntries(securityMarkStore.reconcile(current, Date.now())) };
+    } catch (error) {
+      log(`Helmsman could not reconcile security done-marks: ${error?.code || error?.name || "error"}.`);
+      return { ...result, marks: null };
+    }
+  }
+
+  // POST /api/v2/security/marks { itemId, evidenceAt } marks a current plan
+  // item done; DELETE /api/v2/security/marks/<id> removes the mark. Marks are
+  // Helmsman's own state: they never reach the engine.
+  async function securityMarksApi(request, response, url, itemId) {
+    // Owner gate, as in securityRead: every session is the owner today. When
+    // viewer accounts exist, this must also require the owner role.
+    const adding = itemId === null && request.method === "POST";
+    const removing = itemId !== null && request.method === "DELETE";
+    if (!adding && !removing) {
+      await authenticate(request, { requireCsrf: false, requireFresh: false });
+      fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
+    }
+    await authenticate(request, true);
+    if (url.search) fail(404, "NOT_FOUND", "Not found.");
+    if (!securityMarkStore) fail(503, "SECURITY_MARKS_UNAVAILABLE", "Marking items done is temporarily unavailable.");
+    if (removing) {
+      if (!isSecurityItemId(itemId)) fail(404, "NOT_FOUND", "Not found.");
+      if (!await securityMarkStore.remove(itemId)) {
+        fail(404, "SECURITY_MARK_NOT_FOUND", "That item is not marked done.");
+      }
+      sendJson(response, 200, { removed: itemId });
+      return;
+    }
+    const body = requirePlainObject(await readBoundedJson(request));
+    requireExactKeys(body, ["itemId", "evidenceAt"]);
+    const evidenceValid = body.evidenceAt === null || (Number.isSafeInteger(body.evidenceAt) && body.evidenceAt >= 0);
+    if (!isSecurityItemId(body.itemId) || !evidenceValid) {
+      fail(400, "INVALID_SECURITY_MARK", "Choose a current plan item to mark done.");
+    }
+    const { state, service } = securityConnection();
+    if (!service || service.enabled === false) {
+      fail(409, "SECURITY_NOT_CONFIGURED", "No security engine is connected.");
+    }
+    if (!executeSecurityRead) fail(503, "SECURITY_PLAN_UNAVAILABLE", "The security plan is not available right now.");
+    const authorized = authorizeSecurityRoute("plan", "GET", {});
+    // The item, its kind and its digest come from Helmsman's own copy of the
+    // plan, never from the request.
+    const result = await loadSecurityRoute(state, service, authorized, {});
+    if (!result.engine) fail(503, "SECURITY_PLAN_UNAVAILABLE", "The security plan is not available right now.");
+    // A last-good plan is not current evidence: never mark against it.
+    if (result.available === false) {
+      fail(409, "SECURITY_PLAN_UNAVAILABLE", "The security engine isn't reporting right now; try again when it is.");
+    }
+    const items = Array.isArray(result.engine.items) ? result.engine.items : [];
+    const item = items.find((candidate) => candidate?.id === body.itemId);
+    if (!item) fail(409, "SECURITY_ITEM_NOT_CURRENT", "That item is no longer in the plan. Refresh and try again.");
+    const currentEvidence = Number.isSafeInteger(item.evidenceAt) ? item.evidenceAt : null;
+    if (currentEvidence !== body.evidenceAt) {
+      fail(409, "SECURITY_ITEM_CHANGED", "That item has been scanned again since you loaded it. Refresh and try again.");
+    }
+    const kind = typeof item.kind === "string" && item.kind ? item.kind.slice(0, 64) : null;
+    const digest = typeof item.target?.digest === "string" && item.target.digest ? item.target.digest : null;
+    let mark;
+    try {
+      mark = await securityMarkStore.add(body.itemId, body.evidenceAt, { kind, digest });
+    } catch (error) {
+      if (error?.code === "SECURITY_MARK_LIMIT") fail(409, "SECURITY_MARK_LIMIT", error.message);
+      fail(400, "INVALID_SECURITY_MARK", "That item cannot be marked done.");
+    }
+    sendJson(response, 201, { itemId: body.itemId, mark });
   }
 
   function eventLogQuery(url) {
@@ -5558,6 +5938,15 @@ export async function createControlPlane(options) {
         await testInfrastructureService(request, response);
         return true;
       }
+      const securityMarkMatch = url.pathname.match(/^\/api\/v2\/security\/marks(?:\/([^/]*))?$/u);
+      if (securityMarkMatch) {
+        await securityMarksApi(request, response, url, securityMarkMatch[1] ?? null);
+        return true;
+      }
+      if (url.pathname.startsWith("/api/v2/security/")) {
+        await securityRead(request, response, url);
+        return true;
+      }
       const lokiQueryMatch = url.pathname.match(/^\/api\/v2\/logging\/loki\/([a-f0-9-]+)\/query$/u);
       if (lokiQueryMatch) {
         if (url.search) fail(404, "NOT_FOUND", "Not found.");
@@ -5740,6 +6129,9 @@ export async function createControlPlane(options) {
     useInfrastructureServiceCredentials,
     setMonitor(value) { monitor = value; },
     setAgent(value) { agent = value; },
+    setSecurityAlertsStatus(value) { securityAlertsStatus = typeof value === "function" ? value : null; },
+    readSecurityRoute,
+    securityConfigured,
     // Runs a control action with the same checks as the browser routes. Used
     // by the agent for owner-approved proposals and owner-written rules.
     performAction(kind, body) {

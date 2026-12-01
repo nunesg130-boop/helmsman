@@ -25,6 +25,7 @@ const serviceIconAssets = Object.freeze([
   Object.freeze({ service: "Proxmox", path: "assets/services/proxmox.png", width: 536, height: 465, hash: "aabecd536afb7f96b2916b88bd9b9cad8a0feb22a8ddf48f6504ba4b84b9d649", format: "png" }),
   Object.freeze({ service: "qBittorrent", path: "assets/services/qbittorrent.svg", width: 1024, height: 1024, hash: "f96f40f70830e245cc184291d1173aa705b68b0865970b44aa1ee63350bcb9c2", format: "svg", viewBox: "0 0 1024 1024" }),
   Object.freeze({ service: "Radarr", path: "assets/services/radarr.svg", width: 512, height: 512, hash: "4767088c158c5507957232782f491ad1c3a048c013ce04d58da81148158a89b3", format: "svg", viewBox: "0 0 512 512", auditedInlineStyle: true }),
+  Object.freeze({ service: "Security engine", path: "assets/services/security.svg", width: 64, height: 64, hash: "1b30d47d66f9c9e512f80bb34753e41b5684cf3c3a58ee5ffa3dcee715e92558", format: "svg", viewBox: "0 0 64 64" }),
   Object.freeze({ service: "Seerr", path: "assets/services/seerr.svg", width: 96, height: 96, hash: "b12e5dfd641d961cfb68360da33fe28873b95ea9b64c23233d5b87a37cbfa4c4", format: "svg", viewBox: "0 0 96 96", auditedStyleElement: true }),
   Object.freeze({ service: "Sonarr", path: "assets/services/sonarr.svg", width: 512, height: 512, hash: "a5debe565281eb16b746d75b9ce72e22f2fb15c19b4f55428fdf62b84be79306", format: "svg", viewBox: "0 0 512 512", auditedInlineStyle: true })
 ]);
@@ -94,6 +95,10 @@ const requiredFiles = [
   "server/loki.mjs",
   "server/loki-probes.mjs",
   "server/loki-transport.mjs",
+  "server/pinned-transport.mjs",
+  "server/security.mjs",
+  "server/security-probes.mjs",
+  "server/security-transport.mjs",
   "server/media-artwork.mjs",
   "server/media-model.mjs",
   "server/monitor.mjs",
@@ -126,6 +131,7 @@ const requiredFiles = [
   "tests/loki-probes.test.mjs",
   "tests/loki-routes.test.mjs",
   "tests/loki-transport.test.mjs",
+  "tests/security-probes.test.mjs",
   "tests/helpers/self-signed-tls.mjs",
   "tests/media-model.test.mjs",
   "tests/media-artwork.test.mjs",
@@ -139,6 +145,8 @@ const requiredFiles = [
   "src/ui/manual-markdown.js",
   "src/ui/network-map.js",
   "src/ui/network-map.css",
+  "src/ui/security.js",
+  "src/ui/security.css",
   "src/ui/launchpad.css",
   "src/ui/launchpad.js",
   "src/ui/launchpad-grid.js",
@@ -168,6 +176,7 @@ const requiredFiles = [
   "assets/services/proxmox.png",
   "assets/services/qbittorrent.svg",
   "assets/services/radarr.svg",
+  "assets/services/security.svg",
   "assets/services/seerr.svg",
   "assets/services/sonarr.svg",
   "assets/services/licenses/GPL-2.0.txt",
@@ -191,7 +200,7 @@ const requiredFiles = [
 const missing = requiredFiles.filter((path) => !existsSync(join(root, path)));
 record(
   missing.length === 0,
-  "Helmsman v1.20.0 includes its unified media model, bounded fixed actions, Proxmox and Portainer infrastructure monitors, encrypted store, persistent cache, Obsidian Glass operations UI, logging, and deployment contracts",
+  "Helmsman v1.21.0 includes its unified media model, bounded fixed actions, Proxmox and Portainer infrastructure monitors, encrypted store, persistent cache, Obsidian Glass operations UI, logging, and deployment contracts",
   missing.join(", ")
 );
 
@@ -212,12 +221,12 @@ if (existsSync(join(root, "Dockerfile"))) {
   );
 
   record(
-    /^ARG HELMSMAN_VERSION=1\.20\.0$/mu.test(dockerfile)
+    /^ARG HELMSMAN_VERSION=1\.21\.0$/mu.test(dockerfile)
       && /^ARG HELMSMAN_REVISION=unknown$/mu.test(dockerfile)
       && /org\.opencontainers\.image\.title="Helmsman"/u.test(dockerfile)
       && /org\.opencontainers\.image\.licenses="AGPL-3\.0-only"/u.test(dockerfile)
       && !/org\.opencontainers\.image\.title="Jellofin Command"/u.test(dockerfile),
-    "image metadata carries the Helmsman v1.20.0 identity and license"
+    "image metadata carries the Helmsman v1.21.0 identity and license"
   );
 
   record(
@@ -235,14 +244,14 @@ if (existsSync(join(root, "Dockerfile"))) {
   const expectedCopies = [
     "COPY --chown=0:0 index.html styles.css manifest.webmanifest sw.js ./",
     "COPY --chown=0:0 assets/helmsman-logo.png assets/icon-192.png assets/icon-512.png assets/icon-maskable-512.png assets/agent-helper.png ./assets/",
-    "COPY --chown=0:0 assets/services/THIRD_PARTY_NOTICES.md assets/services/bazarr.png assets/services/jellyfin.svg assets/services/portainer.svg assets/services/prowlarr.png assets/services/proxmox.png assets/services/qbittorrent.svg assets/services/radarr.svg assets/services/seerr.svg assets/services/sonarr.svg ./assets/services/",
+    "COPY --chown=0:0 assets/services/THIRD_PARTY_NOTICES.md assets/services/bazarr.png assets/services/jellyfin.svg assets/services/portainer.svg assets/services/prowlarr.png assets/services/proxmox.png assets/services/qbittorrent.svg assets/services/radarr.svg assets/services/security.svg assets/services/seerr.svg assets/services/sonarr.svg ./assets/services/",
     "COPY --chown=0:0 assets/services/licenses/ ./assets/services/licenses/",
     "COPY --chown=0:0 assets/workloads/vm.svg assets/workloads/container.svg ./assets/workloads/",
     "COPY --chown=0:0 assets/helmy/helmy.glb assets/helmy/NOTICE.md ./assets/helmy/",
     "COPY --chown=0:0 src/app-v5.js ./src/app-v5.js",
     "COPY --chown=0:0 src/theme-boot.js ./src/theme-boot.js",
     "COPY --chown=0:0 src/ui/operations-views.js src/ui/manual-markdown.js src/ui/network-map.js src/ui/launchpad.js src/ui/launchpad-grid.js src/ui/launchpad-managed.js src/ui/launchpad-editor.js src/ui/launchpad.css src/ui/operations.css src/ui/control.css src/ui/logging.css src/ui/retro.css src/ui/obsidian-glass.css src/ui/network-map.css src/ui/selftest.css src/ui/agent-helper-3d.js ./src/ui/",
-    "COPY --chown=0:0 src/ui/themes.css src/ui/theme-glass-dark.css src/ui/theme-glass-light.css src/ui/glass-motion.js ./src/ui/",
+    "COPY --chown=0:0 src/ui/themes.css src/ui/theme-glass-dark.css src/ui/theme-glass-light.css src/ui/glass-motion.js src/ui/security.js src/ui/security.css ./src/ui/",
     "COPY --chown=0:0 src/vendor/three-helmy.js src/vendor/three-LICENSE.txt ./src/vendor/",
     "COPY --chown=0:0 server ./server",
     "COPY --chown=0:0 package.json ./package.json",
@@ -282,10 +291,10 @@ if (existsSync(join(root, "Dockerfile"))) {
 if (existsSync(join(root, "server/broker.mjs"))) {
   const broker = read("server/broker.mjs");
   record(
-    /const DEFAULT_VERSION = "1\.20\.0"/u.test(broker)
+    /const DEFAULT_VERSION = "1\.21\.0"/u.test(broker)
       && /process\.env\.HELMSMAN_VERSION/u.test(broker)
       && /\^\[0-9A-Za-z\]\[0-9A-Za-z\.\+-\]\{0,63\}\$/u.test(broker),
-    "runtime version follows the validated immutable v1.20.0 image metadata"
+    "runtime version follows the validated immutable v1.21.0 image metadata"
   );
 }
 
@@ -356,7 +365,7 @@ if (existsSync(join(root, "server/index.mjs"))
       && !/url[.]pathname === "\/api\/v2\/access\/rotate"/u.test(controlPlane)
       && !/command === "rotate-access-key"/u.test(index)
       && !/rotate-access-key --confirm/u.test(index),
-    "the beta.2 access-key route is migration-only and v1.20.0 exposes no access-key rotation route or CLI"
+    "the beta.2 access-key route is migration-only and v1.21.0 exposes no access-key rotation route or CLI"
   );
   record(
     /command === "reset-access"/u.test(index)
@@ -410,7 +419,7 @@ if (existsSync(join(root, "compose.yaml"))) {
   record(
     /^name:\s*helmsman\s*$/mu.test(compose)
       && /^services:\s*\n\s{2}helmsman:\s*$/mu.test(compose)
-      && compose.includes('${HELMSMAN_IMAGE:-ghcr.io/OWNER/REPOSITORY:1.20.0}')
+      && compose.includes('${HELMSMAN_IMAGE:-ghcr.io/OWNER/REPOSITORY:1.21.0}')
       && !/^\s{4}build:/mu.test(compose),
     "production Compose has a stable project name and pulls the versioned GHCR image without a local build"
   );
@@ -469,9 +478,9 @@ if (existsSync(join(root, "compose.dev.yaml"))) {
       && /^\s{4}build:\s*$/mu.test(developmentCompose)
       && /^\s{6}context:\s*[.]\s*$/mu.test(developmentCompose)
       && /^\s{6}dockerfile:\s*Dockerfile\s*$/mu.test(developmentCompose)
-      && /HELMSMAN_VERSION:\s*["']1\.20\.0["']/u.test(developmentCompose)
+      && /HELMSMAN_VERSION:\s*["']1\.21\.0["']/u.test(developmentCompose)
       && /HELMSMAN_REVISION:\s*["']local["']/u.test(developmentCompose)
-      && /image:\s*["']helmsman:1\.20\.0["']/u.test(developmentCompose),
+      && /image:\s*["']helmsman:1\.21\.0["']/u.test(developmentCompose),
     "developer Compose override keeps source builds separate from the production pull contract"
   );
 }
@@ -516,7 +525,7 @@ if (existsSync(join(root, "server/state.mjs"))
       && /infrastructureServices: \{[^}]*default: 8,[^}]*max: 24,/u.test(limits)
       && /CREDENTIAL_NAMESPACE_BUDGET = 56;/u.test(limits)
       && /INFRASTRUCTURE_TYPES = new Set\(\["proxmox"\]\)/u.test(state)
-      && /INFRASTRUCTURE_SERVICE_TYPES = new Set\(\["portainer", "loki"\]\)/u.test(state),
+      && /INFRASTRUCTURE_SERVICE_TYPES = new Set\(\["portainer", "loki", "security"\]\)/u.test(state),
     "state schema 6 preserves existing records, Loki services and id-keyed media connections"
   );
   record(
@@ -686,7 +695,7 @@ if (existsSync(join(root, "container.env.example"))) {
   const allowed = new Set(["HELMSMAN_IMAGE", "HELMSMAN_BIND_IP", "HELMSMAN_PORT"]);
   const unexpected = keys.filter((key) => !allowed.has(key));
   record(
-    assignments.includes("HELMSMAN_IMAGE=ghcr.io/OWNER/REPOSITORY:1.20.0")
+    assignments.includes("HELMSMAN_IMAGE=ghcr.io/OWNER/REPOSITORY:1.21.0")
       && assignments.includes("HELMSMAN_BIND_IP=127.0.0.1")
       && assignments.includes("HELMSMAN_PORT=4180")
       && !assignments.some((line) => line.startsWith("HELMSMAN_DATA_VOLUME="))
@@ -739,6 +748,7 @@ if (existsSync(join(root, ".dockerignore"))) {
     "!assets/services/proxmox.png",
     "!assets/services/qbittorrent.svg",
     "!assets/services/radarr.svg",
+    "!assets/services/security.svg",
     "!assets/services/seerr.svg",
     "!assets/services/sonarr.svg",
     "!assets/services/licenses",
@@ -756,12 +766,14 @@ if (existsSync(join(root, ".dockerignore"))) {
     "!src/ui/operations-views.js",
     "!src/ui/manual-markdown.js",
     "!src/ui/network-map.js",
+    "!src/ui/security.js",
     "!src/ui/operations.css",
     "!src/ui/control.css",
     "!src/ui/logging.css",
     "!src/ui/retro.css",
     "!src/ui/obsidian-glass.css",
     "!src/ui/network-map.css",
+    "!src/ui/security.css",
     "!src/ui/launchpad.css",
     "!src/ui/launchpad.js",
     "!src/ui/launchpad-grid.js",
@@ -784,6 +796,10 @@ if (existsSync(join(root, ".dockerignore"))) {
     "!server/loki.mjs",
     "!server/loki-probes.mjs",
     "!server/loki-transport.mjs",
+    "!server/pinned-transport.mjs",
+    "!server/security.mjs",
+    "!server/security-probes.mjs",
+    "!server/security-transport.mjs",
     "!server/media-artwork.mjs",
     "!server/media-model.mjs",
     "!server/monitor.mjs",
@@ -822,10 +838,10 @@ if (existsSync(join(root, "manifest.webmanifest"))) {
         && manifest.icons.some(({ src, sizes }) => src === "./assets/icon-192.png" && sizes === "192x192")
         && manifest.icons.some(({ src, sizes, purpose }) => src === "./assets/icon-512.png" && sizes === "512x512" && purpose === "any")
         && manifest.icons.some(({ src, sizes, purpose }) => src === "./assets/icon-maskable-512.png" && sizes === "512x512" && purpose === "maskable"),
-      "the v1.20.0 installed-app manifest opens canonical Media Overview and retains dedicated local application icons"
+      "the v1.21.0 installed-app manifest opens canonical Media Overview and retains dedicated local application icons"
     );
   } catch (error) {
-    record(false, "the v1.20.0 installed-app manifest opens canonical Media Overview and retains dedicated local application icons", error.message);
+    record(false, "the v1.21.0 installed-app manifest opens canonical Media Overview and retains dedicated local application icons", error.message);
   }
 }
 
@@ -948,15 +964,17 @@ if (existsSync(join(root, "index.html"))) {
     /data-action="switch-workspace"\s+data-workspace="system"/u.test(shell)
       && /data-action="switch-workspace"\s+data-workspace="media"/u.test(shell)
       && /data-action="switch-workspace"\s+data-workspace="infrastructure"/u.test(shell)
+      && (shell.match(/data-action="switch-workspace"\s+data-workspace="security"/gu) || []).length === 2
+      && /<link\s+rel="stylesheet"\s+href="[.]\/src\/ui\/security[.]css"\s*\/?>/u.test(shell)
       && /aria-pressed="true"/u.test(shell)
       && /aria-pressed="false"/u.test(shell),
-    "desktop and compact navigation expose semantic Overview, Media, and Infrastructure workspace controls"
+    "desktop and compact navigation expose semantic Overview, Media, Infrastructure, and Security workspace controls"
   );
   const workspaceRouteCount = (workspace, route) => (
     shell.match(new RegExp(`<a[^>]*class="[^"]*workspace-${workspace}-only[^"]*"[^>]*data-route="${route}"[^>]*>`, "gu")) || []
   ).length;
   const sharedRouteCount = (route) => (
-    shell.match(new RegExp(`<a(?=[^>]*data-route="${route}")(?![^>]*workspace-(?:system|media|infrastructure)-only)[^>]*>`, "gu")) || []
+    shell.match(new RegExp(`<a(?=[^>]*data-route="${route}")(?![^>]*workspace-(?:system|media|infrastructure|security)-only)[^>]*>`, "gu")) || []
   ).length;
   const serviceRouteCount = (route, service) => (
     shell.match(new RegExp(`<a(?=[^>]*data-route="${route}")(?=[^>]*data-service-nav="${service}")[^>]*>`, "gu")) || []
@@ -971,9 +989,10 @@ if (existsSync(join(root, "index.html"))) {
       && serviceRouteCount("workloads", "proxmox") === 2
       && serviceRouteCount("portainer", "portainer") === 2
       && workspaceRouteCount("system", "system") === 2
+      && ["overview", "in-depth"].every((route) => workspaceRouteCount("security", route) === 2)
       && ["logs", "settings"].every((route) => sharedRouteCount(route) === 2)
       && /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/u.test(shellStyles),
-    "desktop and mobile navigation expose all three workspaces, gated infrastructure routes, and shared routes"
+    "desktop and mobile navigation expose all four workspaces, gated infrastructure routes, and shared routes"
   );
   record(
     /data-action="toggle-sidebar"[^>]+aria-controls="sidebar-navigation"[^>]+aria-expanded="true"/u.test(shell)
@@ -1047,7 +1066,7 @@ if (existsSync(join(root, "package.json"))) {
     const packageJson = JSON.parse(read("package.json"));
     record(
       packageJson.name === "helmsman"
-        && packageJson.version === "1.20.0"
+        && packageJson.version === "1.21.0"
         && packageJson.scripts?.serve === "node server/index.mjs serve"
         && packageJson.scripts?.["check:broker"] === "node --test tests/control-plane.test.mjs"
         && /tests\/secrets[.]test[.]mjs/u.test(packageJson.scripts?.["check:security"] || "")
