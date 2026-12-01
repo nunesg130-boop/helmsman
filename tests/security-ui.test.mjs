@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  createSecurityController,
   renderSecurityInDepth,
   renderSecurityItemDetail,
   renderSecurityOverview
@@ -123,7 +124,7 @@ test("never-computed plan shows the not-nothing-to-do message, never 'all clear'
 test("stale or unavailable engine shows the banner with the last good time", () => {
   const stale = renderSecurityOverview({ plan: plan({ stale: true, computedAt: NOW - 3 * 60 * MINUTE }), holds: holds(), now: NOW });
   assert.match(stale, /Security engine not reporting since [^<]*\d{1,2}:\d{2}[^<]*\. Everything below may be out of date\./u);
-  assert.match(stale, /role="alert"/u);
+  assert.match(stale, /role="status"/u);
 
   const down = renderSecurityOverview({
     plan: plan({}, { available: false, reason: "UNREACHABLE", fetchedAt: null, lastGoodAt: NOW - 50 * MINUTE }),
@@ -330,4 +331,247 @@ test("all engine text is escaped", () => {
     const markup = renderSecurityInDepth({ plan: plan(), holds: holds([{ id: 1, kind: hostile, assetName: hostile, checkId: hostile, reason: hostile }]), sections, now: NOW }, section);
     assert.doesNotMatch(markup, /<img/u, `${section} escapes engine text`);
   }
+});
+
+// ------------------------------------------------------------ controller --
+
+const flush = async (times = 6) => {
+  for (let index = 0; index < times; index += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+function fakeEnvironment({ api, visibilityState = "visible" } = {}) {
+  const listeners = new Map();
+  const timers = new Map();
+  let nextTimer = 1;
+  const toasts = [];
+  const document = {
+    visibilityState,
+    activeElement: null,
+    addEventListener(type, listener) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(listener);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener);
+    },
+    querySelector: () => null
+  };
+  const root = { markup: "" };
+  const controller = createSecurityController({
+    setMarkup: (element, markup) => { element.markup = markup; },
+    toast: (message, tone) => toasts.push({ message, tone }),
+    api,
+    openModal: () => {},
+    now: () => NOW,
+    document,
+    setInterval: (callback, ms) => {
+      const handle = nextTimer++;
+      timers.set(handle, { callback, ms });
+      return handle;
+    },
+    clearInterval: (handle) => timers.delete(handle)
+  });
+  const dispatch = (type, target) => {
+    for (const listener of [...(listeners.get(type) || [])]) listener({ type, target });
+  };
+  const click = (dataset) => {
+    const target = { dataset };
+    target.closest = (selector) => (selector === "[data-security-action]" ? target : null);
+    dispatch("click", target);
+  };
+  return { controller, document, root, timers, toasts, listeners, dispatch, click };
+}
+
+function apiError(status, code, message) {
+  return Object.assign(new Error(message), { status, code });
+}
+
+function routingApi(handlers) {
+  const calls = [];
+  const api = async (path, options = {}) => {
+    const method = options.method || "GET";
+    calls.push({ path, method, body: options.body });
+    for (const [match, handler] of handlers) {
+      if (match(path, method)) return handler(path, options);
+    }
+    return { available: true, reason: null, fetchedAt: NOW, lastGoodAt: NOW, engine: { items: [] } };
+  };
+  return { api, calls };
+}
+
+const isPlan = (path, method) => method === "GET" && path === "/api/v2/security/plan";
+const isPost = (path, method) => method === "POST" && path === "/api/v2/security/marks";
+
+for (const [code, status, expected] of [
+  ["SECURITY_ITEM_CHANGED", 409, /changed since you loaded it/u],
+  ["SECURITY_ITEM_NOT_CURRENT", 409, /changed since you loaded it/u],
+  ["SECURITY_MARK_LIMIT", 409, /too many done marks open; clear some first/u],
+  ["SECURITY_NOT_CONFIGURED", 409, /^No security engine is connected\.$/u],
+  ["SECURITY_MARKS_UNAVAILABLE", 503, /^Marking items done is temporarily unavailable\.$/u]
+]) {
+  test(`a mark refused with ${code} tells the owner what really happened`, async () => {
+    const serverMessages = {
+      SECURITY_ITEM_CHANGED: "That item has been scanned again since you loaded it.",
+      SECURITY_ITEM_NOT_CURRENT: "That item is no longer in the plan.",
+      SECURITY_MARK_LIMIT: "Too many marks.",
+      SECURITY_NOT_CONFIGURED: "No security engine is connected.",
+      SECURITY_MARKS_UNAVAILABLE: "Marking items done is temporarily unavailable."
+    };
+    const { api, calls } = routingApi([
+      [isPlan, () => plan()],
+      [isPost, () => { throw apiError(status, code, serverMessages[code]); }]
+    ]);
+    const environment = fakeEnvironment({ api });
+    environment.controller.mount(environment.root, "overview");
+    await flush();
+    const plansBefore = calls.filter(({ path, method }) => isPlan(path, method)).length;
+    environment.click({ securityAction: "mark-done", securityItem: ID(1) });
+    await flush();
+    const toast = environment.toasts.at(-1);
+    assert.match(toast.message, expected);
+    assert.equal(toast.tone, "danger");
+    if (code !== "SECURITY_ITEM_CHANGED" && code !== "SECURITY_ITEM_NOT_CURRENT") {
+      assert.doesNotMatch(toast.message, /changed since you loaded it/u);
+    }
+    assert.ok(calls.filter(({ path, method }) => isPlan(path, method)).length > plansBefore, "the plan is read again after any mark attempt");
+    environment.controller.unmount();
+  });
+}
+
+test("after marking done, a plan read already in flight can't hide the new mark", async () => {
+  let releaseOld;
+  let planReads = 0;
+  const marked = { [ID(1)]: { state: "waiting", markedAt: "2026-11-30T14:59:00.000Z", message: "Done, waiting for a scan to confirm" } };
+  const { api, calls } = routingApi([
+    [isPlan, () => {
+      planReads += 1;
+      if (planReads === 1) return plan();
+      if (planReads === 2) return new Promise((resolve) => { releaseOld = () => resolve(plan()); });
+      return plan({}, { marks: marked });
+    }],
+    [isPost, () => ({ itemId: ID(1) })]
+  ]);
+  const environment = fakeEnvironment({ api });
+  environment.controller.mount(environment.root, "overview");
+  await flush();
+  // A poll starts and is still waiting when the owner taps Mark done.
+  [...environment.timers.values()][0].callback();
+  await flush();
+  assert.equal(planReads, 2);
+  environment.click({ securityAction: "mark-done", securityItem: ID(1) });
+  await flush();
+  assert.ok(calls.some(({ path, method }) => isPost(path, method)), "the mark was posted");
+  assert.equal(planReads, 2, "the new read waits for the one in flight");
+  releaseOld();
+  await flush();
+  assert.equal(planReads, 3, "a fresh read follows the one that started before the mark");
+  const postIndex = calls.findIndex(({ path, method }) => isPost(path, method));
+  const lastPlanIndex = calls.findLastIndex(({ path, method }) => isPlan(path, method));
+  assert.ok(lastPlanIndex > postIndex, "the last plan read starts after the mark was saved");
+  assert.match(environment.root.markup, /Done, waiting for a scan to confirm/u);
+  assert.match(environment.root.markup, /Done, waiting for a scan \(1\)/u);
+  environment.controller.unmount();
+});
+
+test("the plan poll runs only while mounted and visible, with one timer across re-mounts", async () => {
+  const { api, calls } = routingApi([[isPlan, () => plan()]]);
+  const environment = fakeEnvironment({ api });
+  environment.controller.mount(environment.root, "overview");
+  await flush();
+  assert.equal(environment.timers.size, 1, "one poll timer while mounted");
+  assert.equal([...environment.timers.values()][0].ms, 60_000);
+
+  // A repaint replaces the page element and the route changes: still one timer.
+  const replacement = { markup: "" };
+  environment.controller.mount(replacement, "overview");
+  environment.controller.mount(replacement, "in-depth");
+  await flush();
+  assert.equal(environment.timers.size, 1, "re-mounting never adds a second timer");
+  assert.equal(environment.listeners.get("click").size, 1, "one click listener across re-mounts");
+
+  // Tab hidden: the timer stops; visible again: it restarts and refreshes.
+  environment.document.visibilityState = "hidden";
+  environment.dispatch("visibilitychange", environment.document);
+  assert.equal(environment.timers.size, 0, "no poll while the tab is hidden");
+  const readsWhileHidden = calls.filter(({ path, method }) => isPlan(path, method)).length;
+  environment.document.visibilityState = "visible";
+  environment.dispatch("visibilitychange", environment.document);
+  await flush();
+  assert.equal(environment.timers.size, 1, "the poll restarts when the tab is visible");
+  assert.ok(calls.filter(({ path, method }) => isPlan(path, method)).length > readsWhileHidden, "becoming visible refreshes at once");
+
+  // Switching workspace unmounts: no timer, no listeners.
+  environment.controller.unmount();
+  assert.equal(environment.timers.size, 0, "unmount clears the poll");
+  assert.equal(environment.listeners.get("click").size, 0);
+  assert.equal(environment.listeners.get("visibilitychange").size, 0);
+  environment.dispatch("visibilitychange", environment.document);
+  assert.equal(environment.timers.size, 0, "a visibility change after unmount starts nothing");
+
+  // Mounted again later: exactly one timer.
+  environment.controller.mount(environment.root, "overview");
+  await flush();
+  assert.equal(environment.timers.size, 1);
+  environment.controller.unmount();
+});
+
+test("mounting while the tab is hidden starts no poll until it is shown", async () => {
+  const { api } = routingApi([[isPlan, () => plan()]]);
+  const environment = fakeEnvironment({ api, visibilityState: "hidden" });
+  environment.controller.mount(environment.root, "overview");
+  await flush();
+  assert.equal(environment.timers.size, 0);
+  environment.document.visibilityState = "visible";
+  environment.dispatch("visibilitychange", environment.document);
+  assert.equal(environment.timers.size, 1);
+  environment.controller.unmount();
+});
+
+test("with marks unknown, every listed item says its done mark is unknown", () => {
+  const html = renderSecurityOverview({ plan: plan({}, { marks: null }), holds: holds(), now: NOW });
+  const doNext = html.slice(html.indexOf("data-security-section=\"do-next\""), html.indexOf("data-security-section=\"routine\""));
+  assert.equal((doNext.match(/done mark unknown/gu) || []).length, 2, "each Do next row carries the chip");
+  const routine = html.slice(html.indexOf("data-security-section=\"routine\""), html.indexOf("data-security-section=\"done\""));
+  assert.equal((routine.match(/done mark unknown/gu) || []).length, 2);
+  const known = renderSecurityOverview({ plan: plan(), holds: holds(), now: NOW });
+  assert.doesNotMatch(known, /done mark unknown/u);
+});
+
+test("engine values that are not table keys show as themselves, never inherited properties", () => {
+  const html = renderSecurityOverview({
+    plan: plan({ items: [item(1, { tier: "constructor", effort: "__proto__" }), item(2, { tier: 2 })] }, { marks: { [ID(2)]: { state: "toString", markedAt: "2026-11-30T14:00:00.000Z", message: "msg" } } }),
+    holds: holds([{ id: 1, kind: "constructor", assetName: "box", reason: "r", expiresAt: NOW + 1000, expired: false, expiringSoon: true }]),
+    now: NOW
+  });
+  assert.doesNotMatch(html, /function|\[object/u);
+  assert.match(html, /Tier unknown/u);
+  assert.match(html, /Effort unknown/u);
+  assert.match(html, /box · constructor/u, "an unknown hold kind is shown as the raw value");
+  const detail = renderSecurityItemDetail({ item: item(1), mark: null, marksAvailable: true, detail: { available: true, engine: { findings: { items: [{ cve: "CVE-1", fixState: "toString", pkg: { name: "p", version: "1" } }], page: 1, pageSize: 20, total: 1 } } }, page: 1, now: NOW });
+  assert.match(detail, /toString/u);
+  assert.doesNotMatch(detail, /function|\[native code\]/u);
+  const routes = renderSecurityInDepth({ plan: plan(), sections: { routes: { available: true, engine: { configured: true, status: "ok", services: [{ hostname: "h", paths: [{ entry: "valueOf", reachable: true }], exposure: "__proto__", gate: "none" }], problems: [] } } }, now: NOW }, "routes");
+  assert.match(routes, /valueOf/u);
+  assert.doesNotMatch(routes, /function|\[native code\]/u);
+});
+
+test("attribute values from the engine can't break out of their quotes", () => {
+  const payload = 'x" onmouseover="y';
+  const html = renderSecurityOverview({ plan: plan({ items: [item(1, { id: payload, target: { assetKey: payload, assetName: payload } })] }, { marks: { [payload]: { state: "waiting", message: payload } } }), holds: holds(), now: NOW });
+  assert.doesNotMatch(html, /onmouseover="/u);
+  assert.match(html, /data-security-item="x&quot; onmouseover=&quot;y"/u);
+  const machines = renderSecurityInDepth({ plan: plan(), sections: { machines: { available: true, engine: { items: [{ assetKey: payload, name: payload, counts: null }], total: 1 } } }, now: NOW }, "machines");
+  assert.doesNotMatch(machines, /onmouseover="/u);
+  assert.match(machines, /data-security-machine="x&quot; onmouseover=&quot;y"/u);
+  const detail = renderSecurityItemDetail({ item: item(1, { id: payload }), mark: null, marksAvailable: true, detail: null, page: 1, now: NOW });
+  assert.doesNotMatch(detail, /onmouseover="/u);
+});
+
+test("banners are polite status messages, not alerts", () => {
+  const stale = renderSecurityOverview({ plan: plan({ stale: true }), holds: holds(), now: NOW });
+  assert.match(stale, /role="status"/u);
+  assert.doesNotMatch(stale, /role="alert"/u);
+  const gone = renderSecurityItemDetail({ item: item(1), mark: null, marksAvailable: true, detail: null, page: 1, gone: true, stale: true, now: NOW });
+  assert.doesNotMatch(gone, /role="alert"/u);
+  assert.equal((gone.match(/role="status"/gu) || []).length, 2);
 });

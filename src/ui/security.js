@@ -36,7 +36,6 @@ const MARK_TONES = Object.freeze({
   other: "neutral"
 });
 const HOLD_LABELS = Object.freeze({ exclusion: "Excluded", acceptance: "Accepted risk", hold: "Version hold" });
-const SEVERITY_ORDER = Object.freeze({ critical: 0, high: 1, medium: 2, low: 3 });
 const FIX_LABELS = Object.freeze({
   "fix-available-not-applied": "fix available",
   "no-fix-exists": "no fix yet",
@@ -59,6 +58,10 @@ const REASON_TEXT = Object.freeze({
   BROKER_BUSY: "Helmsman is busy; it will try again shortly."
 });
 
+// Own-key lookup in a fixed table: an engine value such as "__proto__" or
+// "constructor" never reaches an inherited property. Unknown keys give null.
+const lookup = (table, key) => (typeof key === "string" || typeof key === "number") && Object.hasOwn(table, key) ? table[key] : null;
+
 const defaultIcon = (name) => `<svg aria-hidden="true"><use href="#icon-${name}"></use></svg>`;
 
 // ---------------------------------------------------------------- words --
@@ -72,11 +75,11 @@ const capitalize = (value) => (value ? value.charAt(0).toUpperCase() + value.sli
 const checkName = (value) => text(value).replaceAll("_", " ");
 
 export function securityTierLabel(tier) {
-  return TIER_LABELS[tier] || "Tier unknown";
+  return lookup(TIER_LABELS, tier) || "Tier unknown";
 }
 
 export function securityEffortLabel(effort) {
-  return EFFORT_LABELS[effort] || "Effort unknown";
+  return lookup(EFFORT_LABELS, effort) || "Effort unknown";
 }
 
 /** "caddy", "docker-host · sonarr", "biz-site · shop.example.com". */
@@ -120,7 +123,7 @@ function dateOnly(at) {
 }
 
 function reasonText(reason) {
-  return REASON_TEXT[reason] || (reason ? "Helmsman's connection rules blocked the request." : "");
+  return lookup(REASON_TEXT, reason) || (reason ? "Helmsman's connection rules blocked the request." : "");
 }
 
 // Counts on a plan item, in plain words. A check item has no vulnerability
@@ -170,7 +173,7 @@ function outageBanner(response, engine, now) {
     ? `Security engine not reporting since ${securityClock(since, now)}. Everything below may be out of date.`
     : "Security engine not reporting. Helmsman has no earlier data to show.";
   const detail = unavailable ? reasonText(response.reason) : "The engine answers, but its last full check is too old.";
-  return `<div class="sec-banner" role="alert"><span class="sec-banner__icon">${defaultIcon("shield")}</span><div><strong>${escapeHtml(headline)}</strong>${detail ? `<span>${escapeHtml(detail)}</span>` : ""}</div></div>`;
+  return `<div class="sec-banner" role="status"><span class="sec-banner__icon">${defaultIcon("shield")}</span><div><strong>${escapeHtml(headline)}</strong>${detail ? `<span>${escapeHtml(detail)}</span>` : ""}</div></div>`;
 }
 
 function connectCard() {
@@ -204,12 +207,15 @@ function postureLine(posture) {
 
 function markBadge(mark) {
   if (!mark) return "";
-  return chip(text(mark.message, "Marked done"), MARK_TONES[mark.state] || "neutral");
+  return chip(text(mark.message, "Marked done"), lookup(MARK_TONES, mark.state) || "neutral");
 }
 
-function itemRow(item, mark) {
+// marksUnknown: the done-marks could not be read, so the row says so rather
+// than looking unmarked.
+function itemRow(item, mark, { marksUnknown = false } = {}) {
   const exploited = exploitedText(item);
-  const tier = TIER_LABELS[item?.tier] ? chip(TIER_LABELS[item.tier], TIER_TONES[item.tier]) : chip("Tier unknown");
+  const tierLabel = lookup(TIER_LABELS, item?.tier);
+  const tier = tierLabel ? chip(tierLabel, lookup(TIER_TONES, item?.tier) || "neutral") : chip("Tier unknown");
   return `<li><button class="sec-item" type="button" data-security-action="open-item" data-security-item="${escapeHtml(item?.id)}">
     <span class="sec-item__main">
       <strong class="sec-item__label">${escapeHtml(securityTargetLabel(item?.target))}</strong>
@@ -217,7 +223,7 @@ function itemRow(item, mark) {
       <span class="sec-item__why">${escapeHtml(text(item?.why, "reason unknown"))}</span>
       ${item?.state === "unverified" ? `<span class="sec-item__note">Unverified: ${escapeHtml(text(item.stateReason, "reason not recorded"))}</span>` : ""}
     </span>
-    <span class="sec-item__chips">${tier}${chip(securityEffortLabel(item?.effort), item?.effort === "quick" ? "accent" : "neutral")}${exploited ? chip(exploited, isNumber(item?.counts?.kev) && item.counts.kev > 0 ? "danger" : "neutral") : ""}${markBadge(mark)}</span>
+    <span class="sec-item__chips">${tier}${chip(securityEffortLabel(item?.effort), item?.effort === "quick" ? "accent" : "neutral")}${exploited ? chip(exploited, isNumber(item?.counts?.kev) && item.counts.kev > 0 ? "danger" : "neutral") : ""}${marksUnknown ? chip("done mark unknown", "warning") : markBadge(mark)}</span>
     <span class="sec-item__chevron">${defaultIcon("chevron")}</span>
   </button></li>`;
 }
@@ -284,7 +290,7 @@ function hiddenLine(routine, waiting, holdsResponse) {
 function expiringHolds(holdsResponse, now) {
   const counts = holdsCounts(holdsResponse);
   if (!counts || !counts.expiring.length) return "";
-  return `<section class="sec-card" data-security-section="expiring"><h3>Ending within 7 days</h3>${rows(counts.expiring, (hold) => `<li class="sec-row"><div><strong>${escapeHtml(text(hold?.assetName, "Unknown machine"))} · ${escapeHtml(HOLD_LABELS[hold?.kind] || text(hold?.kind))}</strong><span>${escapeHtml(text(hold?.reason, "No reason recorded"))}</span></div><span class="sec-row__aside">ends ${escapeHtml(securityClock(hold?.expiresAt, now))}</span></li>`, "")}</section>`;
+  return `<section class="sec-card" data-security-section="expiring"><h3>Ending within 7 days</h3>${rows(counts.expiring, (hold) => `<li class="sec-row"><div><strong>${escapeHtml(text(hold?.assetName, "Unknown machine"))} · ${escapeHtml(lookup(HOLD_LABELS, hold?.kind) || text(hold?.kind))}</strong><span>${escapeHtml(text(hold?.reason, "No reason recorded"))}</span></div><span class="sec-row__aside">ends ${escapeHtml(securityClock(hold?.expiresAt, now))}</span></li>`, "")}</section>`;
 }
 
 // ------------------------------------------------------------- Overview --
@@ -343,10 +349,10 @@ export function renderSecurityOverview(view = {}) {
     </section>
     <section class="sec-card sec-do-next" data-security-section="do-next" aria-labelledby="sec-do-next-title">
       <h3 id="sec-do-next-title">Do next</h3>
-      ${rows(doNext, (item) => itemRow(item, markFor(item?.id)), "Nothing to fix now or this week.")}
+      ${rows(doNext, (item) => itemRow(item, markFor(item?.id), { marksUnknown: !marks }), "Nothing to fix now or this week.")}
       ${engine.truncated ? `<p class="sec-muted">The list is cut short: the engine has more items than it sends here.</p>` : ""}
     </section>
-    ${detailsSection("routine", `Routine updates (${routine.length})`, rows(routine, (item) => itemRow(item, markFor(item?.id)), "No routine updates."), { open: expanded.has("routine") })}
+    ${detailsSection("routine", `Routine updates (${routine.length})`, rows(routine, (item) => itemRow(item, markFor(item?.id), { marksUnknown: !marks }), "No routine updates."), { open: expanded.has("routine") })}
     <section class="sec-card" data-security-section="done"><h3>${marks ? `Done, waiting for a scan (${waitingForScan.length})` : "Done, waiting for a scan"}</h3>${doneBody}</section>
     ${detailsSection("waiting", `Waiting on a fix (${Array.isArray(engine.waiting) ? waiting.length : "unknown"})`, rows(waiting, waitingRow, "Nothing is waiting on a fix."), { open: expanded.has("waiting") })}
     ${sinceLastWeek(engine.sinceLastWeek, expanded)}
@@ -358,7 +364,7 @@ export function renderSecurityOverview(view = {}) {
 // ---------------------------------------------------------- Item detail --
 
 function findingRow(finding) {
-  const fix = finding?.fixedVersion ? `fixed in ${finding.fixedVersion}` : FIX_LABELS[finding?.fixState] || text(finding?.fixState, "fix status unknown");
+  const fix = finding?.fixedVersion ? `fixed in ${finding.fixedVersion}` : lookup(FIX_LABELS, finding?.fixState) || text(finding?.fixState, "fix status unknown");
   const kev = finding?.kev === true ? chip("Being exploited", "danger") : finding?.kev === false ? "" : chip("Exploited: unknown");
   const pkg = finding?.pkg ? `${text(finding.pkg.name)} ${text(finding.pkg.version, "")}`.trim() : "unknown package";
   return `<li class="sec-finding"><div><strong>${escapeHtml(text(finding?.cve))}</strong><span>${escapeHtml(pkg)}${finding?.container ? ` · ${escapeHtml(finding.container)}` : ""}</span></div><div class="sec-finding__chips">${chip(text(finding?.severity), finding?.severity === "critical" || finding?.severity === "high" ? "warning" : "neutral")}${chip(fix, finding?.fixedVersion ? "accent" : "neutral")}${kev}</div></li>`;
@@ -406,8 +412,8 @@ export function renderSecurityItemDetail(view = {}) {
     : kevCves === null ? "unknown" : kevCves.length ? null : isNumber(item?.counts?.kev) ? "None known." : "unknown";
   return `<header class="modal-card__header sec-detail__header"><div><span class="section-kicker">${escapeHtml(securityTierLabel(item?.tier))} · ${escapeHtml(securityEffortLabel(item?.effort))}</span><h2 id="security-detail-title" tabindex="-1">${escapeHtml(securityTargetLabel(item?.target))}</h2><p>${escapeHtml(text(item?.action, "action unknown"))}</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close">${defaultIcon("x")}</button></header>
   <div class="modal-card__body sec-detail__body">
-    ${view.gone ? `<div class="sec-banner" role="alert"><div><strong>This item is no longer in the plan.</strong><span>A scan changed it since you opened it.</span></div></div>` : ""}
-    ${view.stale ? `<div class="sec-banner" role="alert"><div><strong>This may be out of date.</strong><span>The security engine isn't reporting current data.</span></div></div>` : ""}
+    ${view.gone ? `<div class="sec-banner" role="status"><div><strong>This item is no longer in the plan.</strong><span>A scan changed it since you opened it.</span></div></div>` : ""}
+    ${view.stale ? `<div class="sec-banner" role="status"><div><strong>This may be out of date.</strong><span>The security engine isn't reporting current data.</span></div></div>` : ""}
     <section class="sec-detail__section"><h3>Why it's on the list</h3><p>${escapeHtml(text(item?.why, "reason unknown"))}</p>${item?.state === "unverified" ? `<p class="sec-item__note">Unverified: ${escapeHtml(text(item.stateReason, "reason not recorded"))}</p>` : ""}${item?.kind === "check" ? "" : `<p class="sec-muted">${escapeHtml(countsSentence(item?.counts, kevCves || []))}</p>`}</section>
     <section class="sec-detail__section"><h3>Flaws attackers are using (KEV)</h3>${kevBody === null ? `<ul class="sec-cves">${kevCves.map((cve) => `<li>${escapeHtml(cve)}</li>`).join("")}</ul>` : `<p class="sec-muted">${escapeHtml(kevBody)}</p>`}</section>
     <section class="sec-detail__section"><h3>Done?</h3>${view.gone ? "" : markArea(view)}</section>
@@ -461,7 +467,7 @@ function machinesSection(view) {
     const tier = worstTier(machine?.assetKey);
     return `<li><button class="sec-item" type="button" data-security-action="open-machine" data-security-machine="${escapeHtml(machine?.assetKey)}">
       <span class="sec-item__main"><strong class="sec-item__label">${escapeHtml(text(machine?.name, text(machine?.assetKey)))}</strong><span class="sec-item__why">${escapeHtml(stateCounts(machine?.counts))}</span></span>
-      <span class="sec-item__chips">${TIER_LABELS[tier] ? chip(TIER_LABELS[tier], TIER_TONES[tier]) : ""}${chip(plural(items.length, "plan item"))}${items.length ? chip(isNumber(kev) ? `${kev} exploited` : "exploited: unknown", kev ? "danger" : "neutral") : ""}${machine?.class ? chip(machine.class) : ""}</span>
+      <span class="sec-item__chips">${lookup(TIER_LABELS, tier) ? chip(lookup(TIER_LABELS, tier), lookup(TIER_TONES, tier) || "neutral") : ""}${chip(plural(items.length, "plan item"))}${items.length ? chip(isNumber(kev) ? `${kev} exploited` : "exploited: unknown", kev ? "danger" : "neutral") : ""}${machine?.class ? chip(machine.class) : ""}</span>
       <span class="sec-item__chevron">${defaultIcon("chevron")}</span>
     </button></li>`;
   }, "The engine lists no machines.")}`;
@@ -476,12 +482,12 @@ function routesSection(view) {
     return `<p class="sec-muted">Unknown: the exposure map is ${escapeHtml(text(engine.status))}. This is not 'nothing is exposed'.</p>`;
   }
   const services = [...engine.services].sort((left, right) => (
-    (EXPOSURE_ORDER[left?.exposure] ?? 1) - (EXPOSURE_ORDER[right?.exposure] ?? 1)
+    (lookup(EXPOSURE_ORDER, left?.exposure) ?? 1) - (lookup(EXPOSURE_ORDER, right?.exposure) ?? 1)
     || String(left?.hostname ?? "").localeCompare(String(right?.hostname ?? ""))
   ));
   const gateText = (gate) => (gate === "unknown" || !gate ? "login gate not verified" : gate === "none" ? "no login" : `login: ${gate}`);
   const routeRows = rows(services, (route) => {
-    const paths = list(route?.paths).map((path) => `${ENTRY_LABELS[path?.entry] || text(path?.entry)}${path?.reachable === true ? "" : path?.reachable === false ? " (blocked)" : " (unknown)"}`);
+    const paths = list(route?.paths).map((path) => `${lookup(ENTRY_LABELS, path?.entry) || text(path?.entry)}${path?.reachable === true ? "" : path?.reachable === false ? " (blocked)" : " (unknown)"}`);
     const behind = route?.upstream ? `${route.upstream} → ${text(route.assetName, "unknown machine")}` : text(route?.assetName);
     const tone = route?.exposure === "internet" ? "danger" : route?.exposure === "lan" ? "neutral" : "warning";
     return `<li class="sec-row sec-row--stack"><div><strong>${escapeHtml(text(route?.hostname))}${route?.path ? escapeHtml(route.path) : ""}</strong><span>${escapeHtml(`Entry: ${paths.length ? paths.join(", ") : "none"}`)}</span><span>${escapeHtml(`Behind it: ${behind}`)} · ${escapeHtml(route?.listening === true ? "listening" : route?.listening === false ? "not listening" : "listening: unknown")}</span></div><div class="sec-item__chips">${chip(route?.exposure === "internet" ? "reachable from the internet" : route?.exposure === "lan" ? "home network only" : `exposure: ${text(route?.exposure)}`, tone)}${chip(gateText(route?.gate), route?.gate === "none" ? "danger" : route?.gate === "unknown" ? "warning" : "neutral")}</div></li>`;
@@ -533,14 +539,14 @@ function holdsSection(view, now) {
   const order = { acceptance: 0, exclusion: 1, hold: 2 };
   const holds = [...engine.items].sort((left, right) => (
     Number(right?.expiringSoon === true) - Number(left?.expiringSoon === true)
-    || (order[left?.kind] ?? 3) - (order[right?.kind] ?? 3)
+    || (lookup(order, left?.kind) ?? 3) - (lookup(order, right?.kind) ?? 3)
   ));
   return `${note}${rows(holds, (hold) => {
     const subject = hold?.kind === "hold"
       ? `${text(hold?.product)} ${text(hold?.version, "")}`.trim()
       : hold?.checkId ? checkName(hold.checkId) : "all findings";
     const ends = hold?.expired === true ? "ended" : isNumber(hold?.expiresAt) ? `ends ${dateOnly(hold.expiresAt)}` : hold?.expiresAt === null ? "no end date" : "end date unknown";
-    return `<li class="sec-row sec-row--stack"><div><strong>${escapeHtml(text(hold?.assetName, "Unknown machine"))} · ${escapeHtml(subject)}</strong><span>${escapeHtml(text(hold?.reason, "No reason recorded"))}</span></div><div class="sec-item__chips">${chip(HOLD_LABELS[hold?.kind] || text(hold?.kind))}${chip(ends, hold?.expiringSoon ? "warning" : "neutral")}</div></li>`;
+    return `<li class="sec-row sec-row--stack"><div><strong>${escapeHtml(text(hold?.assetName, "Unknown machine"))} · ${escapeHtml(subject)}</strong><span>${escapeHtml(text(hold?.reason, "No reason recorded"))}</span></div><div class="sec-item__chips">${chip(lookup(HOLD_LABELS, hold?.kind) || text(hold?.kind))}${chip(ends, hold?.expiringSoon ? "warning" : "neutral")}</div></li>`;
   }, "No exclusions or accepted risks.")}`;
 }
 
@@ -603,14 +609,14 @@ export function renderSecurityMachineDetail(view = {}) {
   const items = list(itemsByAsset(view.plan).get(view.key));
   const checks = Array.isArray(machineEngine?.checks) ? [...machineEngine.checks] : null;
   const stateOrder = { issue: 0, unknown: 1, ok: 2, not_applicable: 3, excluded: 4 };
-  if (checks) checks.sort((left, right) => (stateOrder[left?.state] ?? 5) - (stateOrder[right?.state] ?? 5));
+  if (checks) checks.sort((left, right) => (lookup(stateOrder, left?.state) ?? 5) - (lookup(stateOrder, right?.state) ?? 5));
   const stateTone = { issue: "danger", unknown: "warning", ok: "success" };
   const findingsEngine = engineOf(view.findings);
   const filters = view.filters || {};
   return `<header class="modal-card__header sec-detail__header"><div><span class="section-kicker">Machine</span><h2 id="security-detail-title" tabindex="-1">${escapeHtml(name)}</h2><p>${escapeHtml(text(asset?.class, "type unknown"))}</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close">${defaultIcon("x")}</button></header>
   <div class="modal-card__body sec-detail__body">
-    <section class="sec-detail__section"><h3>Plan items</h3>${rows(items, (item) => itemRow(item, view.marks?.[item?.id] ?? null), "No plan items for this machine.")}</section>
-    <section class="sec-detail__section"><h3>Checks</h3>${checks ? rows(checks, (check) => `<li class="sec-row sec-row--stack"><div><strong>${escapeHtml(checkName(check?.checkId))}</strong><span>${escapeHtml(text(check?.reason, ""))}</span></div><div class="sec-item__chips">${chip(checkName(check?.state), stateTone[check?.state] || "neutral")}</div></li>`, "No checks recorded.") : unavailableNote(view.machine, "checks")}</section>
+    <section class="sec-detail__section"><h3>Plan items</h3>${rows(items, (item) => itemRow(item, view.marks && Object.hasOwn(view.marks, item?.id ?? "") ? view.marks[item.id] : null, { marksUnknown: !view.marks }), "No plan items for this machine.")}</section>
+    <section class="sec-detail__section"><h3>Checks</h3>${checks ? rows(checks, (check) => `<li class="sec-row sec-row--stack"><div><strong>${escapeHtml(checkName(check?.checkId))}</strong><span>${escapeHtml(text(check?.reason, ""))}</span></div><div class="sec-item__chips">${chip(checkName(check?.state), lookup(stateTone, check?.state) || "neutral")}</div></li>`, "No checks recorded.") : unavailableNote(view.machine, "checks")}</section>
     <section class="sec-detail__section" data-security-findings><h3>Vulnerabilities</h3>
       <div class="sec-filters">${filterSelect("severity", filters.severity)}${filterSelect("kev", filters.kev)}${filterSelect("fix", filters.fix)}</div>
       ${findingsEngine?.kevStale && filters.kev ? `<p class="sec-muted">The KEV list is out of date, so this filter can't be applied.</p>` : ""}
@@ -622,13 +628,16 @@ export function renderSecurityMachineDetail(view = {}) {
 // ------------------------------------------------------------ controller --
 
 /**
- * deps: { setMarkup, toast, api, openModal, now? }
+ * deps: { setMarkup, toast, api, openModal, now?, document?, setInterval?,
+ *         clearInterval? } (the last three default to the globals)
  * api(path, { method, body }) resolves the JSON body or throws an error with
  * `status` and `code`, like app-v5.js's api().
  */
 export function createSecurityController(deps) {
   const now = () => (typeof deps.now === "function" ? deps.now() : Date.now());
-  const doc = () => globalThis.document;
+  const doc = () => deps.document || globalThis.document;
+  const setTimer = deps.setInterval || ((callback, ms) => globalThis.setInterval(callback, ms));
+  const clearTimer = deps.clearInterval || ((handle) => globalThis.clearInterval(handle));
   const state = {
     route: "overview",
     section: "machines",
@@ -708,13 +717,13 @@ export function createSecurityController(deps) {
   function startPolling() {
     stopPolling();
     if (!root || !visible()) return;
-    timer = setInterval(() => {
+    timer = setTimer(() => {
       if (visible()) refresh();
     }, SECURITY_POLL_MS);
   }
 
   function stopPolling() {
-    if (timer) clearInterval(timer);
+    if (timer) clearTimer(timer);
     timer = null;
   }
 
@@ -731,7 +740,7 @@ export function createSecurityController(deps) {
     if (detail.type === "item") {
       inner = renderSecurityItemDetail({
         item: detail.item,
-        mark: marksOf()?.[detail.item?.id] ?? null,
+        mark: marksOf() && Object.hasOwn(marksOf(), detail.item?.id ?? "") ? marksOf()[detail.item.id] : null,
         marksAvailable: marksOf() !== null,
         detail: detail.response,
         page: detail.page,
@@ -858,8 +867,11 @@ export function createSecurityController(deps) {
         deps.toast("Done mark removed.");
       }
     } catch (error) {
-      if (error?.status === 409) {
+      const code = error?.code;
+      if (code === "SECURITY_ITEM_CHANGED" || code === "SECURITY_ITEM_NOT_CURRENT") {
         deps.toast("This item changed since you loaded it, so nothing was marked. Here's the latest.", "danger");
+      } else if (code === "SECURITY_MARK_LIMIT") {
+        deps.toast("You have too many done marks open; clear some first.", "danger");
       } else if (error?.status === 404 && !adding) {
         deps.toast("That item wasn't marked done any more.");
       } else {
@@ -867,6 +879,15 @@ export function createSecurityController(deps) {
       }
     } finally {
       if (state.detail === detail && detail) detail.busy = false;
+    }
+    // A plan read that started before the change may not include it: wait
+    // for any read in flight, then read again.
+    while (state.loadingPlan) {
+      try {
+        await state.loadingPlan;
+      } catch {
+        // The fresh read below reports any failure.
+      }
     }
     await loadPlan();
   }
