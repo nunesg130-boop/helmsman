@@ -3894,6 +3894,60 @@ function lokiHealthById(serviceId) {
   };
 }
 
+// The helmsman-security engine: at most one connection, always HTTPS with a
+// pinned certificate and the engine's read-only bearer token.
+function normalizedSecurityConfiguration() {
+  const source = Array.isArray(state.config?.infrastructureServices)
+    ? state.config.infrastructureServices
+    : [];
+  const raw = source.slice(0, 16).find((entry) => entry
+    && typeof entry === "object"
+    && !Array.isArray(entry)
+    && entry.type === "security"
+    && INFRASTRUCTURE_ID_PATTERN.test(String(entry.id || "").toLowerCase()));
+  if (!raw) return null;
+  const fingerprint = typeof raw.certificateFingerprint === "string"
+    && /^[a-f0-9]{64}$/u.test(raw.certificateFingerprint.toLowerCase())
+    ? raw.certificateFingerprint.toLowerCase()
+    : "";
+  return {
+    id: String(raw.id).toLowerCase(),
+    type: "security",
+    typeName: safeSessionText(raw.typeName, "Helmsman Security engine", 80),
+    role: safeSessionText(raw.role, "Security posture and fix plan", 80),
+    category: safeSessionText(raw.category, "observability", 80),
+    displayName: safeSessionText(raw.displayName, "Security engine", 80),
+    url: safeSessionText(raw.url, "", 500),
+    enabled: raw.enabled !== false,
+    monitoringEnabled: raw.monitoringEnabled !== false,
+    certificateFingerprint: fingerprint,
+    targetRevision: safeSessionText(raw.targetRevision, "", 100),
+    credentialConfigured: raw.credentialConfigured === true,
+    credentialUpdatedAt: safeSessionText(raw.credentialUpdatedAt, "", 40)
+  };
+}
+
+function securityConfigurationById(serviceId) {
+  const service = normalizedSecurityConfiguration();
+  return service && service.id === serviceId ? service : null;
+}
+
+function securityHealthById(serviceId) {
+  const services = Array.isArray(state.snapshot?.infrastructure?.services)
+    ? state.snapshot.infrastructure.services
+    : [];
+  const raw = services.find((service) => service?.id === serviceId && service?.type === "security");
+  if (!raw) return null;
+  const connection = String(raw.connectionState || "unverified").toLowerCase().replaceAll("-", "_");
+  return {
+    state: statusClass(raw.state),
+    connectionState: ["connected", "auth_required", "unverified", "down"].includes(connection) ? connection : "unverified",
+    checkedAt: safeLogTimestamp(raw.checkedAt || raw.lastCheckedAt),
+    latencyMs: safeCheckLatency(raw.latencyMs),
+    version: safeSessionText(raw.version, "", 80)
+  };
+}
+
 function normalizedPortainerInventory(value, serverId, serverName) {
   const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
   const environmentIds = new Set();
@@ -4138,6 +4192,28 @@ function renderLokiConnectorCard(service) {
   </button>`;
 }
 
+function securityConnectionLabel(service) {
+  const health = securityHealthById(service.id);
+  if (!service.enabled) return "Disabled";
+  if (!service.monitoringEnabled) return "Monitoring off";
+  if (!health) return service.credentialConfigured ? "Waiting for verification" : "API token required";
+  if (health.connectionState === "connected") return health.state === "healthy" ? "Connected · Healthy" : `Connected · ${statusLabel(health.state)}`;
+  if (health.connectionState === "auth_required") return "API token rejected";
+  if (health.connectionState === "down") return "Engine unreachable";
+  return "Waiting for verification";
+}
+
+function renderSecurityConnectorCard(service) {
+  const health = securityHealthById(service.id);
+  const stateName = !service.enabled ? "disabled" : service.monitoringEnabled ? health?.state || "stale" : "stale";
+  return `<button class="service-card-v5 infrastructure-card" type="button" data-action="open-security-service" data-security-service-id="${escapeHtml(service.id)}" data-connector-provider="security">
+    <span class="service-card-v5__letter service-card-v5__brand">${serviceIconMarkup("security", "S")}</span>
+    <span class="service-card-v5__copy"><strong>${escapeHtml(service.displayName)}</strong><small>${escapeHtml(service.typeName)} · ${escapeHtml(service.role)}</small><code>${escapeHtml(service.url || "Connection address unavailable")}</code></span>
+    <span class="service-card-v5__status"><i class="health-dot is-${statusClass(stateName)}"></i><b>${escapeHtml(securityConnectionLabel(service))}</b><small>${service.credentialConfigured ? "API token protected" : "No API token"}</small></span>
+    ${icon("chevron")}
+  </button>`;
+}
+
 function renderAvailableInfrastructureConnector({ provider, name, role, detail, action, actionLabel }) {
   if (provider === "proxmox") {
     return `<article class="service-card-v5 infrastructure-card connector-card--available service-card-v5--split" data-connector-provider="proxmox">
@@ -4161,7 +4237,8 @@ function renderInfrastructureConnectorsPage() {
   const proxmoxTargets = configuredInfrastructureTargetsForUi();
   const portainerServices = configuredPortainerServicesForUi();
   const lokiServices = normalizedLokiConfigurations();
-  const configuredCount = proxmoxTargets.length + portainerServices.length + lokiServices.length;
+  const securityService = normalizedSecurityConfiguration();
+  const configuredCount = proxmoxTargets.length + portainerServices.length + lokiServices.length + (securityService ? 1 : 0);
   const proxmoxAction = proxmoxTargets.length
     ? `<button class="button button--compact" type="button" data-action="open-infrastructure-target">${icon("plus")} Add environment</button>`
     : "";
@@ -4228,6 +4305,24 @@ function renderInfrastructureConnectorsPage() {
       summary: `${lokiServices.length} configured`,
       action: lokiAction,
       content: `<div class="service-grid-v5 infrastructure-target-grid">${lokiContent}</div>`
+    },
+    {
+      id: "security",
+      kicker: "Observability",
+      title: "Helmsman Security engine",
+      description: "Read the security engine's posture and fix plan over a pinned HTTPS connection with its read-only token. One engine per Helmsman.",
+      summary: securityService ? "1 configured" : "0 configured",
+      action: "",
+      content: `<div class="service-grid-v5 infrastructure-target-grid">${securityService
+        ? renderSecurityConnectorCard(securityService)
+        : renderAvailableInfrastructureConnector({
+            provider: "security",
+            name: "Helmsman Security engine",
+            role: "Security posture and fix plan",
+            detail: "No engine configured",
+            action: "open-security-service",
+            actionLabel: "Connect with the engine's read-only token"
+          })}</div>`
     }
   ];
   return `<section class="detail-page connections-page infrastructure-connections-page" id="infrastructure-connectors">
@@ -10396,6 +10491,103 @@ function openLokiService(serviceId = "") {
   syncLokiForm(modalLayer.querySelector("#loki-form"));
 }
 
+function securityConnectionUnchanged(form) {
+  if (!form?.dataset?.securityServiceId) return false;
+  return comparableServiceUrl(form.querySelector("input[name='url']")?.value) === comparableServiceUrl(form.dataset.originalUrl)
+    && normalizedFingerprint(form.querySelector("input[name='certificateFingerprint']")?.value) === normalizedFingerprint(form.dataset.originalFingerprint);
+}
+
+function syncSecurityForm(form) {
+  if (!form) return;
+  const url = form.querySelector("input[name='url']");
+  const token = form.querySelector("input[name='token']");
+  const fingerprint = form.querySelector("input[name='certificateFingerprint']");
+  let urlMessage = "";
+  if (url?.value) {
+    try {
+      if (new URL(url.value).protocol !== "https:") urlMessage = "The security engine connection must use HTTPS.";
+    } catch {
+      urlMessage = "Enter the security engine's complete HTTPS URL.";
+    }
+  }
+  setFieldValidity(url, urlMessage);
+  if (fingerprint) {
+    const compact = normalizedFingerprint(fingerprint.value);
+    setFieldValidity(fingerprint, compact && !/^[a-f0-9]{64}$/u.test(compact)
+      ? "Enter a valid SHA-256 certificate fingerprint."
+      : "");
+  }
+  const retaining = form.dataset.credentialConfigured === "true" && securityConnectionUnchanged(form) && !token?.value;
+  if (token) token.required = !retaining;
+  const note = form.querySelector("[data-security-credential-note]");
+  if (note) {
+    note.textContent = retaining
+      ? "Leave the token blank to keep the protected value. Changing the URL or fingerprint requires it again."
+      : form.dataset.credentialConfigured === "true"
+        ? "The address or fingerprint changed. Enter the API token again before testing or saving."
+        : "The token is write-only and never returned to this browser.";
+  }
+}
+
+function invalidateSecurityTest(form) {
+  if (!form) return;
+  advanceServiceTestRevision(form);
+  const panel = form.querySelector("#security-test-result");
+  if (!panel) return;
+  panel.hidden = true;
+  delete panel.dataset.state;
+  const capabilities = panel.querySelector("[data-test-capabilities]");
+  if (capabilities) setMarkup(capabilities, "");
+}
+
+function securityDraftBody(form) {
+  const data = new FormData(form);
+  const body = {
+    type: "security",
+    displayName: String(data.get("displayName") || "").trim(),
+    url: String(data.get("url") || "").trim(),
+    enabled: data.get("enabled") === "on",
+    monitoringEnabled: data.get("monitoringEnabled") === "on",
+    authMode: "bearer",
+    tlsMode: "pinned",
+    certificateFingerprint: normalizedFingerprint(data.get("certificateFingerprint"))
+  };
+  const token = String(data.get("token") || "");
+  if (token) body.credentials = { token };
+  return body;
+}
+
+function renderSecurityModal(service = null) {
+  const existing = Boolean(service);
+  const health = service ? securityHealthById(service.id) : null;
+  return `<section class="modal-card modal-card--service modal-card--security" role="dialog" aria-modal="true" aria-labelledby="security-modal-title" aria-describedby="security-modal-description">
+    <header class="modal-card__header"><span class="service-card-v5__letter service-card-v5__brand">${serviceIconMarkup("security", "S")}</span><div><span class="section-kicker">Observability</span><h2 id="security-modal-title" tabindex="-1">${existing ? escapeHtml(service.displayName) : "Connect the security engine"}</h2><p id="security-modal-description">${existing ? "Edit the security engine connection without exposing its saved API token." : "Connect your helmsman-security engine to read its posture and fix plan. Helmsman supports one engine."}</p></div><button class="icon-button" type="button" data-action="close-modal" aria-label="Close">${icon("x")}</button></header>
+    <form id="security-form" data-security-service-id="${escapeHtml(service?.id || "")}" data-original-url="${escapeHtml(service?.url || "")}" data-original-fingerprint="${escapeHtml(service?.certificateFingerprint || "")}" data-credential-configured="${service?.credentialConfigured ? "true" : "false"}" autocomplete="off" data-form-type="other">
+      <div class="modal-card__body">
+        <div class="form-grid form-grid--two"><label for="security-display-name"><span>Display name</span><input id="security-display-name" name="displayName" type="text" maxlength="80" autocomplete="off" value="${escapeHtml(service?.displayName || "Security engine")}" required /></label><label for="security-url"><span>Full engine URL</span><input id="security-url" name="url" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" value="${escapeHtml(service?.url || "")}" required placeholder="https://security-engine.internal:8443" /><small>HTTPS only. Use an address reachable from inside this container.</small></label></div>
+        <div class="security-note security-note--good">${icon("shield")}<div><strong>Pinned HTTPS connection</strong><span>Helmsman only talks to the engine over HTTPS and checks its exact leaf certificate before sending the token.</span></div></div>
+        <label for="security-certificate-fingerprint"><span>SHA-256 certificate fingerprint</span><input id="security-certificate-fingerprint" name="certificateFingerprint" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore="true" data-bwignore="true" data-lpignore="true" value="${escapeHtml(service?.certificateFingerprint || "")}" required placeholder="64 hexadecimal characters" /><small>Verify the fingerprint through a trusted local channel before saving it.</small></label>
+        <fieldset class="auth-method-fieldset"><legend>Engine API token</legend><label for="security-token"><span>API token</span><input id="security-token" name="token" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" maxlength="4096" data-1p-ignore="true" data-bwignore="true" data-lpignore="true" placeholder="${service?.credentialConfigured ? "Blank keeps the saved token" : "Paste the engine's read-only API token"}" ${service?.credentialConfigured ? "" : "required"}/><small>The engine's read-only API token. Stored encrypted and sent only to the engine.</small></label><p class="auth-retention-note" data-security-credential-note>${service?.credentialConfigured ? "Leave the token blank to keep the protected value." : "The token is write-only and never returned to this browser."}</p></fieldset>
+        <div class="form-grid form-grid--two"><label class="check-row"><input name="enabled" type="checkbox" ${service?.enabled === false ? "" : "checked"}/><span><strong>Enable this connection</strong><small>Disabled connections are kept but not read.</small></span></label><label class="check-row"><input name="monitoringEnabled" type="checkbox" ${service?.monitoringEnabled === false ? "" : "checked"}/><span><strong>Monitor the engine</strong><small>Check its health and whether its fix plan is current.</small></span></label></div>
+        <div class="credential-state ${service?.credentialConfigured ? "is-configured" : ""}">${icon(service?.credentialConfigured ? "check" : "lock")}<div><strong>${service?.credentialConfigured ? "Protected API token saved" : "No API token saved"}</strong><span>Saved token values are encrypted, destination-bound, and cannot be displayed by this interface.</span></div></div>
+        ${health ? `<div class="service-health-inline" aria-label="Saved security engine monitor status"><span class="health-dot is-${statusClass(health.state)}" aria-hidden="true"></span><div class="service-health-inline__copy"><small>Saved monitor</small><strong>${escapeHtml(securityConnectionLabel(service))}</strong></div><span>${escapeHtml([health.version ? `Engine ${health.version}` : "", health.latencyMs === null ? "" : `${health.latencyMs} ms`].filter(Boolean).join(" · "))}</span><span>${escapeHtml(formatTime(health.checkedAt))}</span></div>` : ""}
+        <div class="connection-test-result" id="security-test-result" role="status" aria-live="polite" hidden><span class="health-dot is-checking" aria-hidden="true"></span><div><span class="connection-test-result__kicker">Current connection test</span><strong data-test-title></strong><small data-test-detail></small><div data-test-capabilities></div><small class="connection-test-result__note" data-test-note></small></div></div>
+        <p class="form-error" id="security-error" role="alert"></p>
+      </div>
+      <footer class="modal-card__footer">${existing ? `<button class="button button--danger" type="button" data-action="delete-security-service" data-security-service-id="${escapeHtml(service.id)}">Remove connection</button>` : "<span></span>"}<div class="modal-card__actions"><button class="button" type="button" data-action="test-security-service">Test connection</button><button class="button button--primary" type="submit">${existing ? "Save connection" : "Connect engine"}</button></div></footer>
+    </form>
+  </section>`;
+}
+
+function openSecurityService(serviceId = "") {
+  const existing = normalizedSecurityConfiguration();
+  // One engine per Helmsman: "add" opens the saved connection when there is one.
+  const service = serviceId ? securityConfigurationById(serviceId) : existing;
+  if (serviceId && !service) return showToast("That security engine connection is no longer available.", "danger");
+  openModal(renderSecurityModal(service), "#security-display-name");
+  syncSecurityForm(modalLayer.querySelector("#security-form"));
+}
+
 function proxmoxEndpointDraftBody(form) {
   const data = new FormData(form);
   const tlsMode = String(data.get("tlsMode") || "system") === "pinned" ? "pinned" : "system";
@@ -11085,6 +11277,106 @@ async function submitLokiService(form) {
       submit.removeAttribute("aria-busy");
     }
   }
+}
+
+async function testSecurityService(form, button) {
+  if (!form) return;
+  syncSecurityForm(form);
+  if (!form.reportValidity()) return;
+  const error = form.querySelector("#security-error");
+  const panel = form.querySelector("#security-test-result");
+  const serviceId = form.dataset.securityServiceId;
+  const useSaved = Boolean(serviceId) && securityConnectionUnchanged(form) && !form.querySelector("input[name='token']")?.value;
+  const revision = advanceServiceTestRevision(form);
+  error.textContent = "";
+  panel.hidden = false;
+  panel.dataset.state = "checking";
+  panel.querySelector(".health-dot").className = "health-dot is-checking";
+  panel.querySelector("[data-test-title]").textContent = "Testing the security engine";
+  panel.querySelector("[data-test-detail]").textContent = "Checking the pinned certificate, the token, engine health and plan freshness…";
+  setMarkup(panel.querySelector("[data-test-capabilities]"), "");
+  panel.querySelector("[data-test-note]").textContent = "Read-only test — nothing is saved.";
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  try {
+    const result = await api(useSaved
+      ? `/api/v2/infrastructure/services/${encodeURIComponent(serviceId)}/test`
+      : "/api/v2/infrastructure/services/test", {
+      method: "POST",
+      body: useSaved ? {} : securityDraftBody(form)
+    });
+    if (form.isConnected && form.dataset.testRevision === revision) {
+      showConnectionTestResult(form, { ...result, service: "security" }, "#security-test-result");
+      panel.querySelector("[data-test-note]").textContent = `Tested ${formatTime(result?.checkedAt, "just now")}. Read-only test — nothing was saved.`;
+    }
+  } catch (caught) {
+    if (form.isConnected && form.dataset.testRevision === revision) {
+      panel.hidden = true;
+      error.textContent = caught.message;
+    }
+  } finally {
+    if (button.isConnected) {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
+  }
+}
+
+async function submitSecurityService(form) {
+  syncSecurityForm(form);
+  if (!form.reportValidity()) return;
+  const serviceId = form.dataset.securityServiceId;
+  const error = form.querySelector("#security-error");
+  const submit = form.querySelector("button[type='submit']");
+  error.textContent = "";
+  submit.disabled = true;
+  submit.setAttribute("aria-busy", "true");
+  try {
+    await api(serviceId
+      ? `/api/v2/infrastructure/services/${encodeURIComponent(serviceId)}`
+      : "/api/v2/infrastructure/services", {
+      method: serviceId ? "PUT" : "POST",
+      body: securityDraftBody(form)
+    });
+    closeModal();
+    await loadAuthenticatedData({ refresh: true });
+    state.lastMarkup = "";
+    renderPage({ force: true, preserveFocus: true });
+    showToast(serviceId ? "Security engine connection updated." : "Security engine connected.", "success");
+  } catch (caught) {
+    error.textContent = caught.message;
+  } finally {
+    if (submit?.isConnected) {
+      submit.disabled = false;
+      submit.removeAttribute("aria-busy");
+    }
+  }
+}
+
+async function deleteSecurityService(serviceId, button) {
+  if (!INFRASTRUCTURE_ID_PATTERN.test(String(serviceId || ""))) return;
+  const service = securityConfigurationById(serviceId);
+  if (!service) return;
+  const targetRevision = service.targetRevision;
+  await runConfirmedDeletion(button, {
+    key: `delete:security:${serviceId}`,
+    title: "Remove the security engine connection?",
+    message: `Remove ${service.displayName} and its protected API token? The engine itself is not changed.`,
+    confirmLabel: "Remove connection",
+    path: `/api/v2/infrastructure/services/${encodeURIComponent(serviceId)}`,
+    validate: () => securityConfigurationById(serviceId)?.targetRevision === targetRevision,
+    staleMessage: "The security engine connection changed while confirmation was open. Review it before removing it.",
+    successMessage: "Security engine connection and its protected API token were removed.",
+    applyLocalSuccess: () => {
+      if (state.config && Array.isArray(state.config.infrastructureServices)) {
+        state.config.infrastructureServices = state.config.infrastructureServices.filter(({ id }) => id !== serviceId);
+      }
+    },
+    onSuccess: async () => {
+      closeModal();
+      await loadAuthenticatedData({ refresh: true });
+    }
+  });
 }
 
 async function deleteLokiService(serviceId, button) {
@@ -12352,6 +12644,7 @@ document.addEventListener("click", async (event) => {
   if (action === "open-infrastructure-workload") openInfrastructureWorkload(target.dataset.infrastructureWorkloadId);
   if (action === "open-portainer-service") openPortainerService(target.dataset.portainerServiceId || "");
   if (action === "open-loki-service") openLokiService(target.dataset.lokiServiceId || "");
+  if (action === "open-security-service") openSecurityService(target.dataset.securityServiceId || "");
   if (action === "open-portainer-overview") {
     const serviceId = String(target.dataset.portainerOverviewId || "").toLowerCase();
     if (normalizedPortainerConfigurations().some(({ id }) => id === serviceId)) {
@@ -12387,6 +12680,8 @@ document.addEventListener("click", async (event) => {
   if (action === "delete-portainer-service") await deletePortainerService(target.dataset.portainerServiceId, target);
   if (action === "test-loki-service") testLokiService(target.closest("#loki-form"), target);
   if (action === "delete-loki-service") await deleteLokiService(target.dataset.lokiServiceId, target);
+  if (action === "test-security-service") testSecurityService(target.closest("#security-form"), target);
+  if (action === "delete-security-service") await deleteSecurityService(target.dataset.securityServiceId, target);
   if (action === "test-infrastructure-target") testInfrastructureTarget(target.closest("#proxmox-form"), target);
   if (action === "delete-infrastructure-target") await deleteInfrastructureTarget(target.dataset.infrastructureTargetId, target);
   if (action === "test-infrastructure-endpoint") testInfrastructureEndpoint(target.closest("#proxmox-endpoint-form"), target);
@@ -12496,6 +12791,11 @@ document.addEventListener("change", (event) => {
     syncLokiForm(lokiForm);
     invalidateLokiTest(lokiForm);
   }
+  const securityForm = event.target.closest?.("#security-form");
+  if (securityForm && ["url", "certificateFingerprint", "token"].includes(fieldName)) {
+    syncSecurityForm(securityForm);
+    invalidateSecurityTest(securityForm);
+  }
 });
 
 document.addEventListener("input", (event) => {
@@ -12587,6 +12887,11 @@ document.addEventListener("input", (event) => {
     syncLokiForm(lokiForm);
     invalidateLokiTest(lokiForm);
   }
+  const securityForm = event.target.closest?.("#security-form");
+  if (securityForm && ["url", "certificateFingerprint", "token"].includes(fieldName)) {
+    syncSecurityForm(securityForm);
+    invalidateSecurityTest(securityForm);
+  }
 });
 
 document.addEventListener("error", (event) => {
@@ -12612,6 +12917,7 @@ document.addEventListener("submit", (event) => {
   if (event.target.id === "service-form") submitService(event.target);
   if (event.target.id === "portainer-form") submitPortainerService(event.target);
   if (event.target.id === "loki-form") submitLokiService(event.target);
+  if (event.target.id === "security-form") submitSecurityService(event.target);
   if (event.target.id === "proxmox-form") submitInfrastructureTarget(event.target);
   if (event.target.id === "proxmox-endpoint-form") submitInfrastructureEndpoint(event.target);
   if (event.target.id === "network-form") submitNetwork(event.target);

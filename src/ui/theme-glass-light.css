@@ -316,6 +316,7 @@ html[data-theme="glass-light"] .source-seerr{background:#1a579e}
 html[data-theme="glass-light"] .source-sonarr{background:#1a919d}
 html[data-theme="glass-light"] .source-prowlarr{background:#126e54}
 html[data-theme="glass-light"] .source-bazarr{background:var(--warning)}
+html[data-theme="glass-light"] .source-security{background:var(--accent)}
 html[data-theme="glass-light"] .source-row small{color:var(--muted)}
 html[data-theme="glass-light"] .source-row em{color:var(--success)}
 html[data-theme="glass-light"] .diagnosis{border:1px solid rgba(152, 22, 33, 0.3);border-radius:19px;background:rgba(165, 29, 41, 0.075)}

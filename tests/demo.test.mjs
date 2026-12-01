@@ -84,6 +84,9 @@ test("the demo configures itself and every fake service reports healthy", { time
 
     assert.equal(snapshot.json.infrastructure.state, "healthy");
     assert.equal(snapshot.json.infrastructure.targetCount, 1);
+    const engine = snapshot.json.infrastructure.services.find(({ type }) => type === "security");
+    assert.equal(engine?.state, "healthy", "the demo security engine reports a current plan");
+    assert.equal(engine.connectionState, "connected");
 
     const manual = await request(demo, "/api/v2/manual", "GET", undefined, auth);
     assert.match(manual.json.manual.markdown, /^# Homelab manual/u);

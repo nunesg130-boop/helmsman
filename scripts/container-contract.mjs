@@ -25,6 +25,7 @@ const serviceIconAssets = Object.freeze([
   Object.freeze({ service: "Proxmox", path: "assets/services/proxmox.png", width: 536, height: 465, hash: "aabecd536afb7f96b2916b88bd9b9cad8a0feb22a8ddf48f6504ba4b84b9d649", format: "png" }),
   Object.freeze({ service: "qBittorrent", path: "assets/services/qbittorrent.svg", width: 1024, height: 1024, hash: "f96f40f70830e245cc184291d1173aa705b68b0865970b44aa1ee63350bcb9c2", format: "svg", viewBox: "0 0 1024 1024" }),
   Object.freeze({ service: "Radarr", path: "assets/services/radarr.svg", width: 512, height: 512, hash: "4767088c158c5507957232782f491ad1c3a048c013ce04d58da81148158a89b3", format: "svg", viewBox: "0 0 512 512", auditedInlineStyle: true }),
+  Object.freeze({ service: "Security engine", path: "assets/services/security.svg", width: 64, height: 64, hash: "1b30d47d66f9c9e512f80bb34753e41b5684cf3c3a58ee5ffa3dcee715e92558", format: "svg", viewBox: "0 0 64 64" }),
   Object.freeze({ service: "Seerr", path: "assets/services/seerr.svg", width: 96, height: 96, hash: "b12e5dfd641d961cfb68360da33fe28873b95ea9b64c23233d5b87a37cbfa4c4", format: "svg", viewBox: "0 0 96 96", auditedStyleElement: true }),
   Object.freeze({ service: "Sonarr", path: "assets/services/sonarr.svg", width: 512, height: 512, hash: "a5debe565281eb16b746d75b9ce72e22f2fb15c19b4f55428fdf62b84be79306", format: "svg", viewBox: "0 0 512 512", auditedInlineStyle: true })
 ]);
@@ -94,6 +95,10 @@ const requiredFiles = [
   "server/loki.mjs",
   "server/loki-probes.mjs",
   "server/loki-transport.mjs",
+  "server/pinned-transport.mjs",
+  "server/security.mjs",
+  "server/security-probes.mjs",
+  "server/security-transport.mjs",
   "server/media-artwork.mjs",
   "server/media-model.mjs",
   "server/monitor.mjs",
@@ -126,6 +131,7 @@ const requiredFiles = [
   "tests/loki-probes.test.mjs",
   "tests/loki-routes.test.mjs",
   "tests/loki-transport.test.mjs",
+  "tests/security-probes.test.mjs",
   "tests/helpers/self-signed-tls.mjs",
   "tests/media-model.test.mjs",
   "tests/media-artwork.test.mjs",
@@ -168,6 +174,7 @@ const requiredFiles = [
   "assets/services/proxmox.png",
   "assets/services/qbittorrent.svg",
   "assets/services/radarr.svg",
+  "assets/services/security.svg",
   "assets/services/seerr.svg",
   "assets/services/sonarr.svg",
   "assets/services/licenses/GPL-2.0.txt",
@@ -235,7 +242,7 @@ if (existsSync(join(root, "Dockerfile"))) {
   const expectedCopies = [
     "COPY --chown=0:0 index.html styles.css manifest.webmanifest sw.js ./",
     "COPY --chown=0:0 assets/helmsman-logo.png assets/icon-192.png assets/icon-512.png assets/icon-maskable-512.png assets/agent-helper.png ./assets/",
-    "COPY --chown=0:0 assets/services/THIRD_PARTY_NOTICES.md assets/services/bazarr.png assets/services/jellyfin.svg assets/services/portainer.svg assets/services/prowlarr.png assets/services/proxmox.png assets/services/qbittorrent.svg assets/services/radarr.svg assets/services/seerr.svg assets/services/sonarr.svg ./assets/services/",
+    "COPY --chown=0:0 assets/services/THIRD_PARTY_NOTICES.md assets/services/bazarr.png assets/services/jellyfin.svg assets/services/portainer.svg assets/services/prowlarr.png assets/services/proxmox.png assets/services/qbittorrent.svg assets/services/radarr.svg assets/services/security.svg assets/services/seerr.svg assets/services/sonarr.svg ./assets/services/",
     "COPY --chown=0:0 assets/services/licenses/ ./assets/services/licenses/",
     "COPY --chown=0:0 assets/workloads/vm.svg assets/workloads/container.svg ./assets/workloads/",
     "COPY --chown=0:0 assets/helmy/helmy.glb assets/helmy/NOTICE.md ./assets/helmy/",
@@ -516,7 +523,7 @@ if (existsSync(join(root, "server/state.mjs"))
       && /infrastructureServices: \{[^}]*default: 8,[^}]*max: 24,/u.test(limits)
       && /CREDENTIAL_NAMESPACE_BUDGET = 56;/u.test(limits)
       && /INFRASTRUCTURE_TYPES = new Set\(\["proxmox"\]\)/u.test(state)
-      && /INFRASTRUCTURE_SERVICE_TYPES = new Set\(\["portainer", "loki"\]\)/u.test(state),
+      && /INFRASTRUCTURE_SERVICE_TYPES = new Set\(\["portainer", "loki", "security"\]\)/u.test(state),
     "state schema 6 preserves existing records, Loki services and id-keyed media connections"
   );
   record(
@@ -739,6 +746,7 @@ if (existsSync(join(root, ".dockerignore"))) {
     "!assets/services/proxmox.png",
     "!assets/services/qbittorrent.svg",
     "!assets/services/radarr.svg",
+    "!assets/services/security.svg",
     "!assets/services/seerr.svg",
     "!assets/services/sonarr.svg",
     "!assets/services/licenses",
@@ -784,6 +792,10 @@ if (existsSync(join(root, ".dockerignore"))) {
     "!server/loki.mjs",
     "!server/loki-probes.mjs",
     "!server/loki-transport.mjs",
+    "!server/pinned-transport.mjs",
+    "!server/security.mjs",
+    "!server/security-probes.mjs",
+    "!server/security-transport.mjs",
     "!server/media-artwork.mjs",
     "!server/media-model.mjs",
     "!server/monitor.mjs",

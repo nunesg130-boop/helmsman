@@ -318,6 +318,63 @@ test("state accepts canonical Loki services and rejects unsafe auth and TLS comb
   }
 });
 
+function securityInfrastructureService(overrides = {}, id = randomUUID()) {
+  const now = new Date().toISOString();
+  return {
+    id,
+    type: "security",
+    displayName: "Security engine",
+    url: "https://10.20.30.70:8443",
+    targetRevision: randomUUID(),
+    enabled: true,
+    monitoringEnabled: true,
+    authMode: "bearer",
+    tlsMode: "pinned",
+    certificateFingerprint: "e".repeat(64),
+    approvedHostCidrs: ["10.20.30.70/32"],
+    createdAt: now,
+    updatedAt: now,
+    ...overrides
+  };
+}
+
+test("state keeps at most one pinned HTTPS bearer security connection", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "helmsman-state-security-services-"));
+  try {
+    const store = new StateStore(root);
+    await store.initialize();
+    const engine = securityInfrastructureService();
+    await store.mutate((state) => {
+      state.infrastructureServices[engine.id] = engine;
+    });
+    assert.deepEqual(store.snapshot().infrastructureServices[engine.id], engine);
+
+    const second = securityInfrastructureService({ url: "https://10.20.30.71:8443", approvedHostCidrs: ["10.20.30.71/32"] });
+    await assert.rejects(
+      store.mutate((state) => { state.infrastructureServices[second.id] = second; }),
+      /Malformed broker infrastructure service state/u
+    );
+    await store.mutate((state) => { delete state.infrastructureServices[engine.id]; });
+
+    const invalidRecords = [
+      securityInfrastructureService({ url: "http://10.20.30.70:8080", tlsMode: "none", certificateFingerprint: null }),
+      securityInfrastructureService({ tlsMode: "system", certificateFingerprint: null }),
+      securityInfrastructureService({ certificateFingerprint: null }),
+      securityInfrastructureService({ authMode: "none" }),
+      securityInfrastructureService({ authMode: "basic" }),
+      securityInfrastructureService({ tenantId: "home" })
+    ];
+    for (const invalid of invalidRecords) {
+      await assert.rejects(
+        store.mutate((state) => { state.infrastructureServices[invalid.id] = invalid; }),
+        /Malformed broker infrastructure service state/u
+      );
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("state accepts bounded canonical Proxmox targets and rejects unsafe shapes", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "helmsman-state-infrastructure-"));
   try {

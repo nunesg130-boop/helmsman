@@ -3370,6 +3370,7 @@ body.has-overlay :is(.sidebar, .topbar, .hero-live, .library-toolbar, .segmented
 .source-sonarr { background: #64d9e5; }
 .source-prowlarr { background: #5bedc5; }
 .source-bazarr { background: var(--warning); }
+.source-security { background: var(--accent); }
 
 .source-row > span:nth-child(2) {
   display: flex;

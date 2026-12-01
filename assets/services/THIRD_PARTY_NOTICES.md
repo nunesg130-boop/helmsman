@@ -26,6 +26,7 @@ described separately and is not represented as an upstream-original file.
 | Proxmox | `assets/services/proxmox.png` | 536 x 465 px | `aabecd536afb7f96b2916b88bd9b9cad8a0feb22a8ddf48f6504ba4b84b9d649` |
 | qBittorrent | `assets/services/qbittorrent.svg` | 1024 x 1024; SVG viewBox `0 0 1024 1024` | `f96f40f70830e245cc184291d1173aa705b68b0865970b44aa1ee63350bcb9c2` |
 | Radarr | `assets/services/radarr.svg` | SVG viewBox `0 0 512 512` | `4767088c158c5507957232782f491ad1c3a048c013ce04d58da81148158a89b3` |
+| Security engine | `assets/services/security.svg` | SVG viewBox `0 0 64 64` | `1b30d47d66f9c9e512f80bb34753e41b5684cf3c3a58ee5ffa3dcee715e92558` |
 | Seerr | `assets/services/seerr.svg` | SVG viewBox `0 0 96 96` | `b12e5dfd641d961cfb68360da33fe28873b95ea9b64c23233d5b87a37cbfa4c4` |
 | Sonarr | `assets/services/sonarr.svg` | SVG viewBox `0 0 512 512` | `a5debe565281eb16b746d75b9ce72e22f2fb15c19b4f55428fdf62b84be79306` |
 
@@ -171,6 +172,14 @@ byte-for-byte identical to the repository's `logo_alt.svg`, so Helmsman does
 not claim that repository license as a separate trademark grant or as proof of
 the supplied file's exact provenance.
 
+## Security engine
+
+`assets/services/security.svg` is Helmsman's own artwork, not a third-party
+mark: an original, generic shield with a check mark drawn for Helmsman to
+identify its connection to the helmsman-security engine. It does not
+reproduce any security vendor's or project's logo. No third-party license
+applies; it is distributed as part of Helmsman under `AGPL-3.0-only`.
+
 ## Generic workload artwork
 
 The files in `assets/workloads` are original, generic Helmsman drawings:
@@ -183,5 +192,6 @@ virtualization project's logo. Both drawings are distributed as part of
 Helmsman under `AGPL-3.0-only`.
 
 The Helmsman name, helmet logo, application icons, generic unknown-service
-fallback mark, and generic workload drawings identify this project. Helmsman's
+fallback mark, security engine shield, and generic workload drawings identify
+this project. Helmsman's
 license does not grant rights in third-party product names or trademarks.

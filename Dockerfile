@@ -26,7 +26,7 @@ WORKDIR /app
 # browser client/vault, deployment examples, tests, and metadata stay out.
 COPY --chown=0:0 index.html styles.css manifest.webmanifest sw.js ./
 COPY --chown=0:0 assets/helmsman-logo.png assets/icon-192.png assets/icon-512.png assets/icon-maskable-512.png assets/agent-helper.png ./assets/
-COPY --chown=0:0 assets/services/THIRD_PARTY_NOTICES.md assets/services/bazarr.png assets/services/jellyfin.svg assets/services/portainer.svg assets/services/prowlarr.png assets/services/proxmox.png assets/services/qbittorrent.svg assets/services/radarr.svg assets/services/seerr.svg assets/services/sonarr.svg ./assets/services/
+COPY --chown=0:0 assets/services/THIRD_PARTY_NOTICES.md assets/services/bazarr.png assets/services/jellyfin.svg assets/services/portainer.svg assets/services/prowlarr.png assets/services/proxmox.png assets/services/qbittorrent.svg assets/services/radarr.svg assets/services/security.svg assets/services/seerr.svg assets/services/sonarr.svg ./assets/services/
 COPY --chown=0:0 assets/services/licenses/ ./assets/services/licenses/
 COPY --chown=0:0 assets/workloads/vm.svg assets/workloads/container.svg ./assets/workloads/
 COPY --chown=0:0 assets/helmy/helmy.glb assets/helmy/NOTICE.md ./assets/helmy/

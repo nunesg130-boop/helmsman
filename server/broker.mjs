@@ -24,6 +24,9 @@ import { createHealthIncidentEngine } from "./health-engine.mjs";
 import { normalizeLokiQueryResult, authorizeLokiRoute } from "./loki.mjs";
 import { probeLoki } from "./loki-probes.mjs";
 import { performLokiUpstreamRequest } from "./loki-transport.mjs";
+import { authorizeSecurityRoute } from "./security.mjs";
+import { probeSecurity } from "./security-probes.mjs";
+import { performSecurityUpstreamRequest } from "./security-transport.mjs";
 import { createMediaArtworkCache, MEDIA_ARTWORK_LIMITS } from "./media-artwork.mjs";
 import { createSeerrRequestMetadataEnricher } from "./seerr-request-metadata.mjs";
 import { normalizeSeerrSeriesSeasons } from "./seerr-series-seasons.mjs";
@@ -1670,6 +1673,7 @@ export async function createBroker(options = {}) {
   const dispatchProxmox = tracedDispatcher("proxmox", options.dispatchProxmox || performProxmoxUpstreamRequest, diagnostics);
   const dispatchPortainer = tracedDispatcher("portainer", options.dispatchPortainer || performPortainerUpstreamRequest, diagnostics);
   const dispatchLoki = tracedDispatcher("loki", options.dispatchLoki || performLokiUpstreamRequest, diagnostics);
+  const dispatchSecurity = tracedDispatcher("security", options.dispatchSecurity || performSecurityUpstreamRequest, diagnostics);
   const limits = {
     maxApiResponseBytes: options.maxApiResponseBytes || DEFAULT_MAX_API_RESPONSE_BYTES,
     maxImageResponseBytes: options.maxImageResponseBytes || DEFAULT_MAX_IMAGE_RESPONSE_BYTES,
@@ -2780,6 +2784,77 @@ export async function createBroker(options = {}) {
     };
   }
 
+  // One read from the helmsman-security engine: a route id from the fixed
+  // table, HTTPS to a policy-approved address, the pinned certificate and the
+  // engine's read-only token. Resolves with the transport's normalised body;
+  // failures are SecurityErrors carrying the transport's codes.
+  async function requestSecurity({
+    target,
+    targetResolution,
+    targetRevision,
+    certificateFingerprint,
+    credentials,
+    approvedHostCidrs,
+    signal
+  }, routeId, parameters = {}) {
+    const state = store.snapshot();
+    const parsedTarget = typeof target === "string" ? parseServiceUrl(target) : target;
+    if (!parsedTarget || parsedTarget.protocol !== "https:") {
+      throw new BrokerError(400, "HTTPS_REQUIRED", "The security engine connection must use HTTPS.");
+    }
+    // Refuse unknown routes and parameters before any address is resolved.
+    const route = authorizeSecurityRoute(routeId, "GET", parameters);
+    const resolution = targetResolution || await resolveAndAuthorizeTarget(parsedTarget, state.policy, {
+      lookup,
+      approvedHostCidrs: approvedHostCidrs || []
+    });
+    const release = reserveServiceCapacity(`security:${String(targetRevision || "draft").slice(0, 80)}`);
+    try {
+      return await dispatchSecurity({
+        target: parsedTarget,
+        targetResolution: resolution,
+        credentials,
+        fingerprint: certificateFingerprint,
+        routeId,
+        parameters,
+        signal: signal ? anySignal([shutdownController.signal, signal]) : shutdownController.signal,
+        version: VERSION,
+        // Read by request tracing only; the transport ignores it.
+        route: { service: "security", method: "GET", path: route.path }
+      });
+    } finally {
+      release();
+    }
+  }
+
+  async function runSecurityProbe({
+    target,
+    targetResolution,
+    targetRevision,
+    certificateFingerprint,
+    credentials,
+    approvedHostCidrs,
+    signal
+  }) {
+    const context = { target, targetResolution, targetRevision, certificateFingerprint, credentials, approvedHostCidrs, signal };
+    return probeSecurity((routeId, parameters = {}) => requestSecurity(context, routeId, parameters));
+  }
+
+  async function executeSecurityRead(input) {
+    if (!input || input.service?.type !== "security") {
+      throw new BrokerError(400, "INFRASTRUCTURE_SERVICE_TYPE_NOT_SUPPORTED", "That security engine read is not supported.");
+    }
+    return requestSecurity({
+      target: input.target,
+      targetResolution: input.targetResolution,
+      targetRevision: input.service.targetRevision,
+      certificateFingerprint: input.service.certificateFingerprint,
+      credentials: input.credentials,
+      approvedHostCidrs: input.service.approvedHostCidrs || [],
+      signal: input.signal
+    }, input.routeId, input.parameters || {});
+  }
+
   async function testDraftInfrastructureConnection(input) {
     if (!input || input.type !== "proxmox") {
       throw new BrokerError(400, "INFRASTRUCTURE_TYPE_NOT_SUPPORTED", "That infrastructure target type is not supported.");
@@ -2788,9 +2863,10 @@ export async function createBroker(options = {}) {
   }
 
   async function testDraftInfrastructureServiceConnection(input) {
-    if (!input || !["portainer", "loki"].includes(input.type)) {
+    if (!input || !["portainer", "loki", "security"].includes(input.type)) {
       throw new BrokerError(400, "INFRASTRUCTURE_SERVICE_TYPE_NOT_SUPPORTED", "That infrastructure service type is not supported.");
     }
+    if (input.type === "security") return runSecurityProbe(input);
     return input.type === "loki" ? runLokiProbe(input) : runPortainerProbe(input);
   }
 
@@ -3213,6 +3289,7 @@ export async function createBroker(options = {}) {
     testInfrastructureConnection: testDraftInfrastructureConnection,
     testInfrastructureServiceConnection: testDraftInfrastructureServiceConnection,
     executeLokiRead,
+    executeSecurityRead,
     eventJournal,
     executePortainerContainerAction,
     executeProxmoxWorkloadAction,
@@ -3542,7 +3619,16 @@ export async function createBroker(options = {}) {
     probeInfrastructureService: async (service, context) => controlPlane.useInfrastructureServiceCredentials(
       service.id,
       service,
-      (credentials) => service.type === "loki"
+      (credentials) => service.type === "security"
+        ? runSecurityProbe({
+            target: parseServiceUrl(service.url),
+            targetRevision: service.targetRevision,
+            certificateFingerprint: service.certificateFingerprint,
+            credentials,
+            approvedHostCidrs: service.approvedHostCidrs || [],
+            signal: context.signal
+          })
+        : service.type === "loki"
         ? runLokiProbe({
             target: parseServiceUrl(service.url),
             targetRevision: service.targetRevision,

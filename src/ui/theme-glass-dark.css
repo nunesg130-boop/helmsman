@@ -288,6 +288,7 @@ html[data-theme="glass-dark"] .source-seerr{background:#79b7ff}
 html[data-theme="glass-dark"] .source-sonarr{background:#64d9e5}
 html[data-theme="glass-dark"] .source-prowlarr{background:#5bedc5}
 html[data-theme="glass-dark"] .source-bazarr{background:var(--warning)}
+html[data-theme="glass-dark"] .source-security{background:var(--accent)}
 html[data-theme="glass-dark"] .source-row small{color:var(--muted)}
 html[data-theme="glass-dark"] .source-row em{color:var(--success)}
 html[data-theme="glass-dark"] .diagnosis{border-radius:19px;background:rgba(255, 107, 120, 0.06)}

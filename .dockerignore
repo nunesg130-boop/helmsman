@@ -21,6 +21,7 @@
 !assets/services/proxmox.png
 !assets/services/qbittorrent.svg
 !assets/services/radarr.svg
+!assets/services/security.svg
 !assets/services/seerr.svg
 !assets/services/sonarr.svg
 !assets/services/licenses
@@ -73,6 +74,10 @@
 !server/loki.mjs
 !server/loki-probes.mjs
 !server/loki-transport.mjs
+!server/pinned-transport.mjs
+!server/security.mjs
+!server/security-probes.mjs
+!server/security-transport.mjs
 !server/media-artwork.mjs
 !server/media-model.mjs
 !server/monitor.mjs

@@ -246,8 +246,39 @@ export const INFRASTRUCTURE_SERVICE_DEFINITIONS = Object.freeze({
         ])
       })
     ])
+  }),
+  // The helmsman-security engine. One connection per Helmsman, HTTPS with a
+  // pinned leaf certificate only, and the engine's read-only bearer token.
+  security: Object.freeze({
+    name: "Helmsman Security engine",
+    role: "Security posture and fix plan",
+    category: "observability",
+    authMode: "bearer",
+    credentialFields: Object.freeze(["token"]),
+    credentials: Object.freeze([
+      Object.freeze({
+        id: "token",
+        label: "API token",
+        hint: "The engine's read-only API token. Stored encrypted and sent only to the engine."
+      })
+    ]),
+    authOptions: Object.freeze([
+      Object.freeze({
+        id: "bearer",
+        label: "Bearer token",
+        credentialFields: Object.freeze(["token"])
+      })
+    ])
   })
 });
+
+const MAX_SECURITY_SERVICES = 1;
+
+function infrastructureServiceCredentialPrompt(type) {
+  if (type === "portainer") return "Enter the Portainer access token.";
+  if (type === "security") return "Enter the security engine's read-only API token.";
+  return "Enter the Loki authentication credential.";
+}
 
 export class ControlPlaneError extends Error {
   constructor(status, code, message) {
@@ -541,10 +572,7 @@ function normalizeInfrastructureServiceTenant(type, value, previous = null) {
 
 function normalizeInfrastructureServiceCredentials(type, authMode, value) {
   const fields = infrastructureServiceCredentialFields(type, authMode);
-  const submitted = requirePlainObject(
-    value,
-    type === "portainer" ? "Enter the Portainer access token." : "Enter the Loki authentication credential."
-  );
+  const submitted = requirePlainObject(value, infrastructureServiceCredentialPrompt(type));
   requireExactKeys(submitted, fields);
   if (fields.length === 0) return {};
   if (type === "portainer") {
@@ -576,7 +604,9 @@ function normalizeInfrastructureServiceCredentials(type, authMode, value) {
   if (typeof token !== "string"
     || Buffer.byteLength(token, "utf8") > 4_096
     || !LOKI_BEARER_TOKEN.test(token)) {
-    fail(400, "INVALID_CREDENTIAL", "Enter a valid Loki bearer token.");
+    fail(400, "INVALID_CREDENTIAL", type === "security"
+      ? "Enter a valid security engine API token."
+      : "Enter a valid Loki bearer token.");
   }
   const credentials = { token: Buffer.from(token, "utf8") };
   submitted.token = undefined;
@@ -606,6 +636,19 @@ function normalizeInfrastructureTls(body, previous = null) {
 
 function normalizeInfrastructureServiceTls(type, target, authMode, body, previous = null) {
   if (type === "portainer") return normalizeInfrastructureTls(body, previous);
+  if (type === "security") {
+    // The engine is only ever reached over HTTPS with its pinned leaf
+    // certificate. System trust is refused rather than silently upgraded.
+    if (target.protocol !== "https:") {
+      fail(400, "HTTPS_REQUIRED", "The security engine connection must use HTTPS.");
+    }
+    const tlsMode = body.tlsMode === undefined ? "pinned" : body.tlsMode;
+    if (tlsMode !== "pinned") {
+      fail(400, "INVALID_TLS_MODE", "The security engine connection requires a pinned certificate fingerprint.");
+    }
+    const samePrevious = previous?.type === "security" ? previous : null;
+    return normalizeInfrastructureTls({ ...body, tlsMode: "pinned" }, samePrevious);
+  }
   if (target.protocol === "http:") {
     if (authMode !== "none") {
       fail(400, "HTTPS_REQUIRED", "Loki basic and bearer authentication require HTTPS.");
@@ -3706,11 +3749,16 @@ export async function createControlPlane(options) {
 
   function parseInfrastructureServiceUrl(type, value) {
     if (typeof value !== "string") {
-      fail(400, "INVALID_TARGET", type === "loki" ? "Enter one Loki HTTP or HTTPS URL." : "Enter one Portainer HTTPS URL.");
+      fail(400, "INVALID_TARGET", type === "loki"
+        ? "Enter one Loki HTTP or HTTPS URL."
+        : type === "security" ? "Enter the security engine's HTTPS URL." : "Enter one Portainer HTTPS URL.");
     }
     const target = parseServiceUrl(value);
     if (type === "portainer" && target.protocol !== "https:") {
       fail(400, "HTTPS_REQUIRED", "Portainer infrastructure services must use HTTPS.");
+    }
+    if (type === "security" && target.protocol !== "https:") {
+      fail(400, "HTTPS_REQUIRED", "The security engine connection must use HTTPS.");
     }
     return target;
   }
@@ -3767,6 +3815,17 @@ export async function createControlPlane(options) {
         }
 
         const type = normalizeInfrastructureServiceType(body.type === undefined ? previous?.type : body.type);
+        if (type === "security") {
+          const otherEngines = Object.values(state.infrastructureServices || {})
+            .filter((service) => service.type === "security" && service.id !== previous?.id);
+          if (otherEngines.length >= MAX_SECURITY_SERVICES) {
+            fail(
+              409,
+              "SECURITY_CONNECTION_EXISTS",
+              "Only one security engine connection is supported. Edit or remove the existing one first."
+            );
+          }
+        }
         const displayName = safeInfrastructureDisplayName(
           body.displayName === undefined ? previous?.displayName : body.displayName
         );
@@ -3799,9 +3858,7 @@ export async function createControlPlane(options) {
         if (requiredCredentialFields.length > 0
           && (!previous || securityChanged || !hadCredential)
           && !submittedCredentials) {
-          fail(400, "CREDENTIAL_REQUIRED", type === "portainer"
-            ? "Enter the Portainer access token."
-            : "Enter the Loki authentication credential.");
+          fail(400, "CREDENTIAL_REQUIRED", infrastructureServiceCredentialPrompt(type));
         }
 
         const retainingDestination = Boolean(previous && !securityChanged && !submittedCredentials);
@@ -3843,6 +3900,7 @@ export async function createControlPlane(options) {
           tlsMode: tls.tlsMode,
           certificateFingerprint: tls.certificateFingerprint,
           ...(type === "loki" ? { authMode, tenantId } : {}),
+          ...(type === "security" ? { authMode } : {}),
           approvedHostCidrs,
           createdAt: previous?.createdAt || now,
           updatedAt: now
@@ -4039,9 +4097,7 @@ export async function createControlPlane(options) {
     const tls = normalizeInfrastructureServiceTls(type, target, authMode, body);
     const requiredCredentialFields = infrastructureServiceCredentialFields(type, authMode);
     if (requiredCredentialFields.length > 0 && body.credentials === undefined) {
-      fail(400, "CREDENTIAL_REQUIRED", type === "portainer"
-        ? "Enter the Portainer access token."
-        : "Enter the Loki authentication credential.");
+      fail(400, "CREDENTIAL_REQUIRED", infrastructureServiceCredentialPrompt(type));
     }
     const credentials = body.credentials === undefined
       ? {}

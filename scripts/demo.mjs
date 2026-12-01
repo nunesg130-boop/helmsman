@@ -22,6 +22,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { deflateSync } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { createBroker, createHttpServer } from "../server/broker.mjs";
+import { authorizeSecurityRoute, normalizeSecurityResponse } from "../server/security.mjs";
 import { MANUAL_TEMPLATE } from "../src/ui/manual-markdown.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -60,6 +61,7 @@ const HOSTS = Object.freeze({
   "qbittorrent.helmsman-demo.test": "10.77.0.16",
   "pve.helmsman-demo.test": "10.77.0.4",
   "portainer.helmsman-demo.test": "10.77.0.20",
+  "security.helmsman-demo.test": "10.77.0.21",
   "ai.helmsman-demo.test": "10.77.0.30",
   "ha.helmsman-demo.test": "10.77.0.31"
 });
@@ -648,6 +650,41 @@ async function dispatchPortainer({ route }) {
   return { status: 200, body: Buffer.from(JSON.stringify(result), "utf8"), contentType: "application/json" };
 }
 
+// A stand-in helmsman-security engine. It answers the fixed route table with
+// bodies shaped like the engine's documented responses, run through the same
+// normaliser the real transport uses. Unknown routes fail as they would.
+const DEMO_SECURITY_PIN = "5ec0".repeat(16);
+
+function securityEngine(routeId) {
+  const now = Math.floor(Date.now() / 1000);
+  switch (routeId) {
+    case "health": return { ok: true, version: "0.4.2", lastCycleAt: now - 120, reason: "" };
+    case "plan": return {
+      computedAt: now - 120,
+      stale: false,
+      counts: { "fix-now": 0, "this-week": 0, routine: 0, waiting: 0 },
+      byEffort: { quick: 0, work: 0 },
+      items: [],
+      truncated: false,
+      waiting: []
+    };
+    default: return null;
+  }
+}
+
+async function dispatchSecurity({ routeId, parameters }) {
+  authorizeSecurityRoute(routeId, "GET", parameters);
+  const body = securityEngine(routeId);
+  if (!body) {
+    throw Object.assign(new Error("The demo security engine has no data for that route."), {
+      status: 502,
+      code: "UPSTREAM_ERROR",
+      upstreamStatus: 404
+    });
+  }
+  return normalizeSecurityResponse(routeId, body);
+}
+
 // ------------------------------------------------------ agent upstreams --
 //
 // A scripted stand-in for a local model, and a stand-in Home Assistant. The
@@ -941,6 +978,18 @@ async function configure(context) {
     credentials: { accessToken: "ptr_demo_access_token" }
   }, owner), "Adding Portainer");
 
+  await expectOk(apiRequest(context, "/api/v2/infrastructure/services", "POST", {
+    type: "security",
+    displayName: "Demo security engine",
+    url: "https://security.helmsman-demo.test:8443",
+    enabled: true,
+    monitoringEnabled: true,
+    authMode: "bearer",
+    tlsMode: "pinned",
+    certificateFingerprint: DEMO_SECURITY_PIN,
+    credentials: { token: "hs_demo_read_only_token" }
+  }, owner), "Adding the security engine");
+
   const manual = await expectOk(apiRequest(context, "/api/v2/manual", "GET", undefined, owner), "Reading the manual");
   await expectOk(apiRequest(context, "/api/v2/manual", "PUT", {
     markdown: MANUAL_TEMPLATE,
@@ -1040,6 +1089,7 @@ export async function startDemo(options = {}) {
     dispatchMediaAction,
     dispatchProxmox,
     dispatchPortainer,
+    dispatchSecurity,
     dispatchAgent,
     ...(options.monitorIntervalMs ? { monitorIntervalMs: options.monitorIntervalMs } : {}),
     log: (message) => {
