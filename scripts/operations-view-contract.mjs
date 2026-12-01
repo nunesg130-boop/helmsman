@@ -613,7 +613,7 @@ assert.equal(hostile.includes("<img src=x"), false);
 assert.equal(hostile.includes("<script>alert(1)</script>"), false);
 assert.equal(hostile.includes("javascript:alert(1)"), false);
 assert.match(hostile, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/u);
-assert.match(hostile, /href="#\/pipeline"/u, "untrusted workload routes fall back to an internal route");
+assert.match(hostile, /href="#\/activity"/u, "untrusted workload routes fall back to an internal route");
 assert.equal(escapeOperationsHtml("<>&\"'"), "&lt;&gt;&amp;&quot;&#039;");
 
 const explicitFailure = normalizeOperationsSnapshot({

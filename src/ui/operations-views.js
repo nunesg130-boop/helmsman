@@ -138,14 +138,16 @@ const PIPELINE_COPY = Object.freeze({
 });
 
 const WORKLOAD_COPY = Object.freeze({
-  pendingRequests: { label: "Pending requests", href: "#/pipeline", state: "neutral" },
-  requests: { label: "Pending requests", href: "#/pipeline", state: "neutral" },
-  queued: { label: "Queued", href: "#/pipeline", state: "neutral" },
-  downloading: { label: "Downloading", href: "#/pipeline", state: "info" },
-  importing: { label: "Importing", href: "#/pipeline", state: "info" },
-  stalled: { label: "Stalled", href: "#/pipeline", state: "warning" },
-  failed: { label: "Failed", href: "#/pipeline", state: "danger" },
-  subtitleBacklog: { label: "Missing subtitles", href: "#/pipeline", state: "warning" },
+  // Each tile opens the page that lists those items. They used to point at
+  // #/pipeline, which is another name for Health: the page they sit on.
+  pendingRequests: { label: "Pending requests", href: "#/requests", state: "neutral" },
+  requests: { label: "Pending requests", href: "#/requests", state: "neutral" },
+  queued: { label: "Queued", href: "#/activity", state: "neutral" },
+  downloading: { label: "Downloading", href: "#/activity", state: "info" },
+  importing: { label: "Importing", href: "#/activity", state: "info" },
+  stalled: { label: "Stalled", href: "#/activity", state: "warning" },
+  failed: { label: "Failed", href: "#/activity", state: "danger" },
+  subtitleBacklog: { label: "Missing subtitles", href: "#/connections", state: "warning" },
   activeStreams: { label: "Active streams", href: "#/services", state: "success" },
   transcodes: { label: "Transcodes", href: "#/services", state: "info" }
 });
@@ -575,7 +577,7 @@ function normalizeWorkloadItem(value, index) {
     value: safeInteger(own(source, "value") ?? own(source, "count"), 0, 0, 99_999),
     detail: boundedText(own(source, "detail"), "", 100),
     state: normalizeMetricTone(own(source, "state") ?? own(source, "tone") ?? known?.state),
-    href: safeInternalHref(own(source, "href"), known?.href || "#/pipeline")
+    href: safeInternalHref(own(source, "href"), known?.href || "#/activity")
   };
 }
 
@@ -1325,7 +1327,7 @@ function renderPipeline(snapshot) {
     <section class="operations-panel operations-pipeline" aria-labelledby="operations-pipeline-title">
       <header class="operations-section-heading">
         <div><span class="operations-kicker">End-to-end signal</span><h2 id="operations-pipeline-title">Media pipeline</h2><p>See where requests stop moving toward playback.</p></div>
-        <a class="operations-text-link" href="#/pipeline">Open pipeline ${svgIcon("chevron")}</a>
+        <a class="operations-text-link" href="#/activity">Open activity ${svgIcon("chevron")}</a>
       </header>
       ${stages.length ? `<ol class="operations-pipeline__list">${stages.map((stage) => {
         const meta = healthMeta(stage.state);

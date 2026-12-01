@@ -294,10 +294,14 @@ html[data-glass-motion="on"] :is(.poster-card, .lp-tile__surface, .service-card-
  * blur instead of sliding in. These replace the Default entry animations
  * by name, and only while this stylesheet is loaded. */
 @keyframes glass-materialize {
+  /* Uses the standalone scale property, never transform: dialogs, drawers
+   * and toasts are positioned with transform (translate(-50%, -50%)), and
+   * an animation that set transform would replace that and push them off
+   * centre. */
   from {
     opacity: 0;
     filter: blur(14px);
-    transform: scale(0.972);
+    scale: 0.972;
   }
 
   60% {
@@ -308,7 +312,7 @@ html[data-glass-motion="on"] :is(.poster-card, .lp-tile__surface, .service-card-
   to {
     opacity: 1;
     filter: none;
-    transform: none;
+    scale: 1;
   }
 }
 

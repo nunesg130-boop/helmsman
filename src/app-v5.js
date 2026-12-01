@@ -307,6 +307,7 @@ const state = {
   route: "overview",
   workspace: savedWorkspace(),
   sidebarCollapsed: savedSidebarCollapsed(),
+  sidebarNarrowExpanded: false,
   status: null,
   config: null,
   snapshot: null,
@@ -666,16 +667,55 @@ function currentRoute() {
   return INFRASTRUCTURE_ROUTES.has(aliased) ? aliased : "overview";
 }
 
+// The one workspace a route belongs to, or "" when it exists in several
+// (Overview, Logs, Settings) or in none. A link or bookmark to Proxmox then
+// opens Proxmox even when the browser was last on Media.
+function workspaceOwningRoute(route) {
+  // Shared pages and legacy names (home, pipeline, incidents, services,
+  // environments, nodes) mean a different page in each workspace, so they
+  // never switch workspace.
+  if (SHARED_ROUTES.has(route) || Object.hasOwn(MEDIA_ROUTE_ALIASES, route) || ["environments", "nodes"].includes(route)) return "";
+  const owners = [
+    ["system", SYSTEM_ROUTES],
+    ["media", MEDIA_ROUTES],
+    ["infrastructure", INFRASTRUCTURE_ROUTES],
+    ["security", SECURITY_ROUTES]
+  ].filter(([, routes]) => routes.has(route)).map(([workspace]) => workspace);
+  return owners.length === 1 ? owners[0] : "";
+}
+
+function adoptRouteWorkspace() {
+  const owner = workspaceOwningRoute(rawRoute());
+  if (!owner || owner === state.workspace) return false;
+  state.workspace = owner;
+  try {
+    globalThis.localStorage?.setItem("helmsman.workspace", owner);
+  } catch {
+    // Storage may be blocked; the workspace still changes for this page.
+  }
+  return true;
+}
+
 function workspaceLandingRoute(workspace) {
   return workspace === "system" ? "system" : "overview";
 }
 
+// Between the phone layout (760px and under, bottom bar instead of a
+// sidebar) and 1,100px, the full sidebar would leave the page too narrow, so
+// it shows as the icon rail. Expanding it there lasts for this page load.
+const NARROW_SIDEBAR = globalThis.matchMedia?.("(min-width: 761px) and (max-width: 1099px)") || null;
+
+function sidebarIsCollapsed() {
+  return NARROW_SIDEBAR?.matches ? !state.sidebarNarrowExpanded : state.sidebarCollapsed;
+}
+
 function applySidebarState({ persist = false } = {}) {
-  appShell?.classList.toggle("is-sidebar-collapsed", state.sidebarCollapsed);
+  const collapsed = sidebarIsCollapsed();
+  appShell?.classList.toggle("is-sidebar-collapsed", collapsed);
   const toggle = document.querySelector("[data-action='toggle-sidebar']");
   if (toggle) {
-    const label = state.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar";
-    toggle.setAttribute("aria-expanded", state.sidebarCollapsed ? "false" : "true");
+    const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
     toggle.setAttribute("aria-label", label);
     toggle.setAttribute("title", label);
   }
@@ -689,9 +729,19 @@ function applySidebarState({ persist = false } = {}) {
 }
 
 function toggleSidebar() {
+  if (NARROW_SIDEBAR?.matches) {
+    state.sidebarNarrowExpanded = !state.sidebarNarrowExpanded;
+    applySidebarState();
+    return;
+  }
   state.sidebarCollapsed = !state.sidebarCollapsed;
   applySidebarState({ persist: true });
 }
+
+NARROW_SIDEBAR?.addEventListener?.("change", () => {
+  state.sidebarNarrowExpanded = false;
+  applySidebarState();
+});
 
 async function switchWorkspace(value, requestedRoute = "") {
   const workspace = String(value || "").toLowerCase();
@@ -1124,19 +1174,18 @@ function renderJellyfinLogin() {
       ${renderGateHeader("Browser access", "Sign in with Jellyfin", ownerCopy, "jellyfin-login-title")}
       <form class="glass-form glass-form--compact glass-form--login" id="jellyfin-login-form" autocomplete="on" data-form-type="login">
         <div class="form-section">
-          <div class="form-section__number">01</div>
           <div class="form-section__body">
             <h3>Jellyfin credentials</h3>
             <div class="form-grid form-grid--stacked">
               <label><span>Username</span><input name="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="320" required /></label>
               <label><span>Password</span><input name="password" type="password" autocomplete="current-password" required /></label>
             </div>
+            <p class="form-error" id="jellyfin-login-error" role="alert"></p>
+            <div class="form-actions"><button class="button button--primary" type="submit">Sign in</button></div>
           </div>
         </div>
         <div class="security-note security-note--good">${icon("lock")}<div><strong>Your Jellyfin password is never stored by Helmsman</strong><span>It is sent once to the configured Jellyfin server, discarded immediately, and exchanged for a revocable Helmsman browser session.</span></div></div>
         <div class="security-note">${icon("shield")}<div><strong>Protect the Jellyfin connection</strong><span>Use HTTPS for Jellyfin, or use private HTTP only on a network you trust. HTTP does not encrypt this password between Helmsman and Jellyfin.</span></div></div>
-        <p class="form-error" id="jellyfin-login-error" role="alert"></p>
-        <div class="form-actions"><button class="button button--primary" type="submit">Sign in</button></div>
       </form>
     </section>`;
 }
@@ -1277,8 +1326,25 @@ function focusReference(element) {
     mediaAction: safeMediaFocusAction(element.dataset?.action),
     controlKey: safeControlFocusKey(element.dataset?.controlKey),
     portainerContainerKey: safeControlFocusKey(element.dataset?.portainerContainerKey),
-    infrastructureWorkloadId: safeControlFocusKey(element.dataset?.infrastructureWorkloadId)
+    infrastructureWorkloadId: safeControlFocusKey(element.dataset?.infrastructureWorkloadId),
+    ...focusSignature(element)
   };
+}
+
+// For controls with no id or known key (filter chips, tabs, plain buttons):
+// a description by tag, data attributes and label, and which match it was.
+function focusSignatureOf(element) {
+  if (!element?.tagName) return "";
+  const data = Object.entries(element.dataset || {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join("&");
+  const label = String(element.getAttribute?.("aria-label") || element.textContent || "").trim().replace(/\s+/gu, " ").slice(0, 80);
+  return `${element.tagName}|${element.getAttribute?.("name") || ""}|${data}|${label}`;
+}
+
+function focusSignature(element) {
+  const signature = focusSignatureOf(element);
+  if (!signature || typeof main?.querySelectorAll !== "function" || !main.contains?.(element)) return {};
+  const matches = [...main.querySelectorAll(element.tagName)].filter((candidate) => focusSignatureOf(candidate) === signature);
+  return { signature, signatureIndex: Math.max(0, matches.indexOf(element)) };
 }
 
 function elementByDataset(root, attribute, value) {
@@ -1312,6 +1378,12 @@ function resolveFocusReference(reference, root = document) {
   if (reference.infrastructureWorkloadId) {
     const workload = elementByDataset(root, "infrastructure-workload-id", reference.infrastructureWorkloadId);
     if (workload) return workload;
+  }
+  if (reference.signature && typeof root?.querySelectorAll === "function") {
+    const tag = reference.signature.split("|")[0];
+    const matches = [...root.querySelectorAll(tag)].filter((candidate) => focusSignatureOf(candidate) === reference.signature);
+    const match = matches[Math.min(reference.signatureIndex || 0, matches.length - 1)];
+    if (match) return match;
   }
   return null;
 }
@@ -2684,7 +2756,7 @@ function renderMediaSeasonPanelContent(item) {
   const busy = state.actionMutation === controlKey;
   const awaitingRefresh = state.actionAwaitingRefresh === controlKey;
   return `<fieldset class="drawer-season-picker" data-season-picker data-detail-revision="${detail.detailRevision}" aria-describedby="drawer-season-help-${item.key}">
-    <legend>Seasons</legend>
+    <legend class="sr-only">Seasons</legend>
     ${detail.tvdbMappingPresent ? "" : `<div class="drawer-season-warning" role="note">${icon("shield")}<span><strong>TVDB mapping not reported</strong><small>Seerr may be unable to pass an auto-approved request to Sonarr. Verify this title's TVDB or anthology-season mapping before requesting it again.</small></span></div>`}
     <p class="drawer-season-help" id="drawer-season-help-${item.key}">${requestableCount
       ? `Choose up to ${MAX_REQUESTED_SEASONS} seasons. Helmsman sends one request to Seerr.`
@@ -4378,11 +4450,22 @@ function renderBrowserSessions() {
   if (!state.sessions.items.length) {
     return `<div class="empty-state session-list-v5"><span>No authorized browser sessions were returned.</span></div>`;
   }
-  return `<div class="incident-table session-list-v5" aria-label="Authorized browsers">${state.sessions.items.map((session) => {
+  const SESSION_PREVIEW = 5;
+  const others = state.sessions.items.filter((session) => session.id !== state.sessions.currentSessionId);
+  const ordered = [
+    ...state.sessions.items.filter((session) => session.id === state.sessions.currentSessionId),
+    ...others
+  ];
+  const visible = state.sessions.showAll ? ordered : ordered.slice(0, SESSION_PREVIEW);
+  const hiddenCount = ordered.length - visible.length;
+  const controls = others.length
+    ? `<div class="button-row session-list-v5__actions"><button class="button button--danger" type="button" data-action="revoke-other-sessions" ${state.sessionMutation ? "disabled" : ""}>Sign out all other browsers (${others.length})</button>${hiddenCount ? `<button class="button" type="button" data-action="sessions-show-all">Show all ${ordered.length}</button>` : ""}</div>`
+    : "";
+  return `${controls}<div class="incident-table session-list-v5" aria-label="Authorized browsers">${visible.map((session) => {
     const current = session.id === state.sessions.currentSessionId;
     const busy = state.sessionMutation === session.id;
     const dateCopy = [
-      session.createdAt ? `Added ${formatTime(session.createdAt)}` : "Added time unavailable",
+      session.lastUsedAt ? `Last used ${formatTime(session.lastUsedAt)}` : session.createdAt ? `Added ${formatTime(session.createdAt)}` : "Added time unavailable",
       session.expiresAt ? `Expires ${formatTime(session.expiresAt)}` : "Expiration unavailable"
     ].join(" · ");
     return `<article class="incident-row session-row-v5" data-current-session="${current ? "true" : "false"}">
@@ -4555,7 +4638,7 @@ function renderAgentChat(data) {
     <form class="agent-chat__form" id="agent-ask-form">
       <label class="sr-only" for="agent-ask-input">Question for the agent</label>
       <textarea id="agent-ask-input" name="question" rows="2" maxlength="${AGENT_QUESTION_LIMIT}" placeholder="${ready ? "How is everything looking?" : "Set up the agent first"}" ${ready ? "" : "disabled"}>${escapeHtml(state.agent.draft)}</textarea>
-      <button class="button button--primary" type="submit" ${!ready || state.agent.asking ? "disabled" : ""}>${state.agent.asking ? "Asking…" : "Ask"}</button>
+      <button class="button button--primary" type="submit" data-needs-question ${!ready || state.agent.asking || !String(state.agent.draft || "").trim() ? "disabled" : ""}>${state.agent.asking ? "Asking…" : "Ask"}</button>
     </form>
   </section>`;
 }
@@ -6367,7 +6450,7 @@ function createAgentHelper() {
       <form class="agent-chat__form" id="agent-helper-form">
         <label class="sr-only" for="agent-helper-input">Question for the agent</label>
         <textarea id="agent-helper-input" name="question" rows="2" maxlength="${AGENT_QUESTION_LIMIT}"></textarea>
-        <button class="button button--primary" type="submit">Ask</button>
+        <button class="button button--primary" type="submit" data-needs-question disabled>Ask</button>
       </form>
     </section>`);
   document.body.append(root);
@@ -6589,7 +6672,7 @@ function syncAgentHelper({ force = false } = {}) {
   input.placeholder = ready ? "Ask about your homelab…" : "Set up the agent first";
   if (input.value !== state.agent.helperDraft && document.activeElement !== input) input.value = state.agent.helperDraft;
   const submit = helper.root.querySelector("#agent-helper-form button[type='submit']");
-  submit.disabled = !ready || state.agent.asking;
+  submit.disabled = !ready || state.agent.asking || !String(input.value || "").trim();
   submit.textContent = state.agent.asking ? "Asking…" : "Ask";
 }
 
@@ -7368,7 +7451,7 @@ function renderProxmoxPage() {
   const storage = snapshot.storage.filter((entry) => selectedEnvironment === "all" || entry.environmentId === selectedEnvironment);
   const loading = state.infrastructure.loading && !state.infrastructure.loaded;
   return `<section class="detail-page infrastructure-inventory-page infrastructure-proxmox-page" id="infrastructure-proxmox">
-    <header class="detail-hero"><div class="proxmox-hero__identity"><span class="proxmox-hero__mark">${proxmoxBrandLinkMarkup()}</span><div><span class="section-kicker">Virtualization topology</span><h2>Proxmox</h2><p>Environments, physical nodes, storage inventory, and confirmed guest power controls in one view.</p></div></div><div class="button-row"><button class="button" type="button" data-action="refresh-live">${icon("refresh")} Check now</button><button class="button button--primary" type="button" data-action="open-infrastructure-target">${icon("plus")} Connect and discover</button></div></header>
+    <header class="detail-hero"><div class="proxmox-hero__identity"><span class="proxmox-hero__mark">${proxmoxBrandLinkMarkup()}</span><div><span class="section-kicker">Virtualization topology</span><h2>Proxmox</h2><p>Environments, physical nodes, storage inventory, and confirmed guest power controls in one view.</p></div></div><div class="button-row"><button class="button" type="button" data-action="refresh-live">${icon("refresh")} Check now</button>${state.infrastructure.targets.length ? `<button class="button" type="button" data-action="open-infrastructure-target">${icon("plus")} Add environment</button>` : `<button class="button button--primary" type="button" data-action="open-infrastructure-target">${icon("plus")} Connect and discover</button>`}</div></header>
     ${state.infrastructure.error ? `<div class="infrastructure-load-error" role="alert"><div><strong>Proxmox inventory could not be refreshed</strong><span>${escapeHtml(state.infrastructure.error)}</span></div><button class="button" type="button" data-action="retry-infrastructure-targets">Try again</button></div>` : ""}
     ${loading
       ? `<div class="glass-panel infrastructure-loading" role="status"><span class="state-page__spinner">${icon("refresh")}</span><strong>Loading Proxmox inventory…</strong></div>`
@@ -7665,7 +7748,7 @@ function renderPortainerPage() {
     environmentContainerCounts.set(key, (environmentContainerCounts.get(key) || 0) + 1);
   });
   return `<section class="detail-page portainer-page" id="portainer-infrastructure">
-    <header class="detail-hero portainer-hero"><div class="portainer-hero__identity"><span class="portainer-mark portainer-mark--hero">${serviceIconMarkup("portainer", "P")}</span><div><span class="section-kicker">Container infrastructure</span><h2>Portainer operations</h2><p>One secure Portainer connection inventories every permitted environment. Confirmed start, restart, and graceful stop controls use Portainer's existing API without exposing its token.</p></div></div><div class="portainer-hero__actions"><button class="button" type="button" data-action="refresh-live">${icon("refresh")} Check now</button><button class="button button--primary" type="button" data-action="open-portainer-service">${icon("plus")} Connect Portainer</button></div></header>
+    <header class="detail-hero portainer-hero"><div class="portainer-hero__identity"><span class="portainer-mark portainer-mark--hero">${serviceIconMarkup("portainer", "P")}</span><div><span class="section-kicker">Container infrastructure</span><h2>Portainer operations</h2><p>One secure Portainer connection inventories every permitted environment. Confirmed start, restart, and graceful stop controls use Portainer's existing API without exposing its token.</p></div></div><div class="portainer-hero__actions"><button class="button" type="button" data-action="refresh-live">${icon("refresh")} Check now</button>${services.length ? `<button class="button" type="button" data-action="open-portainer-service">${icon("plus")} Add server</button>` : `<button class="button button--primary" type="button" data-action="open-portainer-service">${icon("plus")} Connect Portainer</button>`}</div></header>
 
     ${services.length ? "" : `<section class="portainer-panel portainer-onboarding"><header><div><span class="section-kicker">Connect once</span><h3>Add your first Portainer server</h3><p>Use the Portainer HTTPS address and an access token from a dedicated user limited to the environments Helmsman should monitor.</p></div></header><div class="portainer-onboarding__steps"><span><b>01</b><strong>Enter HTTPS and certificate trust</strong></span><span><b>02</b><strong>Paste a scoped access token</strong></span><span><b>03</b><strong>Test every read-only capability</strong></span></div><footer><button class="button button--primary" type="button" data-action="open-portainer-service">${icon("plus")} Connect Portainer</button></footer></section>`}
 
@@ -8825,14 +8908,19 @@ function renderPage({ force = false, preserveFocus = false } = {}) {
     syncLaunchpadPage();
     return;
   }
-  const focusedReference = preserveFocus ? focusReference(document.activeElement) : null;
+  // A redraw of the same page (live refresh) keeps keyboard focus where it
+  // was; before, every refresh dropped focus to the top of the page.
+  const keepFocus = preserveFocus
+    || (state.lastRenderedRoute === state.route && Boolean(document.activeElement) && typeof main.contains === "function" && main.contains(document.activeElement) && document.activeElement !== main);
+  state.lastRenderedRoute = state.route;
+  const focusedReference = keepFocus ? focusReference(document.activeElement) : null;
   const documentScrollTop = preserveFocus
     ? Number(globalThis.scrollY ?? document.documentElement?.scrollTop ?? document.body?.scrollTop ?? 0)
     : 0;
   state.lastMarkup = markup;
   setMarkup(main, markup);
   applyContextualLoggingLinks();
-  if (preserveFocus) resolveFocusReference(focusedReference, main)?.focus({ preventScroll: true });
+  if (keepFocus) resolveFocusReference(focusedReference, main)?.focus({ preventScroll: true });
   if (state.status?.authenticated) {
     state.authGateFocusApplied = false;
   } else if (!preserveFocus && !state.authGateFocusApplied && !state.starting && !state.fatalError) {
@@ -8855,7 +8943,10 @@ function renderPage({ force = false, preserveFocus = false } = {}) {
   syncSecurityPage();
   syncLaunchpadPage();
   updateChrome();
+  updateMobileNav();
+  keepActiveTabsInView();
   syncAgentHelper();
+  syncAskButtons();
   syncSelfTestPolling();
 }
 
@@ -9063,11 +9154,12 @@ function updateChrome() {
     ? [...infrastructure.targets, ...portainers]
     : normalized.services;
   updateMonitorSummary({ infrastructureWorkspace, systemWorkspace, overall, services: monitoredConnections, summaryText });
-  const initials = String(state.status?.session?.name || "HM").split(/\s+/u).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "HM";
+  const initials = String(state.status?.authentication?.ownerName || "HM").split(/\s+/u).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "HM";
   sessionButton.querySelector("span").textContent = initials;
   sessionButton.disabled = !authenticated;
   sessionButton.setAttribute("aria-disabled", authenticated ? "false" : "true");
-  sessionButton.setAttribute("aria-label", authenticated ? "Open browser session settings" : "Browser session unavailable until signed in");
+  sessionButton.setAttribute("aria-label", authenticated ? `Signed in${state.status?.authentication?.ownerName ? ` as ${state.status.authentication.ownerName}` : ""}. Open access settings` : "Browser session unavailable until signed in");
+  document.documentElement.dataset.auth = authenticated ? "signed-in" : "signed-out";
   sessionButton.setAttribute("title", authenticated ? "Browser session settings" : "Sign in to manage browser sessions");
   if (privacyButton) {
     const alertCount = systemWorkspace ? infrastructureCount + count : infrastructureWorkspace ? infrastructureCount : count;
@@ -10291,7 +10383,8 @@ function syncPortainerForm(form) {
       ? "Leave the access token blank to keep the protected credential. It can only be reused while the URL and certificate trust stay unchanged."
       : form.dataset.credentialConfigured === "true"
         ? "The connection address or certificate trust changed. Enter the access token again before testing or saving."
-        : "Use an access token from a dedicated Portainer user limited to the environments Helmsman should inventory.";
+        : "";
+    note.hidden = !note.textContent;
   }
 }
 
@@ -10358,7 +10451,7 @@ function renderPortainerModal(service = null) {
         <div class="form-grid form-grid--two"><label for="portainer-display-name"><span>Display name</span><input id="portainer-display-name" name="displayName" type="text" maxlength="80" autocomplete="off" value="${escapeHtml(service?.displayName || "")}" required placeholder="Example Portainer" /></label><label for="portainer-url"><span>Full Portainer URL</span><input id="portainer-url" name="url" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" value="${escapeHtml(service?.url || "")}" required placeholder="https://portainer.example.internal:9443" /><small>HTTPS only. Use an address reachable from inside this container.</small></label></div>
         <fieldset class="auth-method-fieldset portainer-tls-fieldset"><legend>Certificate trust</legend><p class="network-policy-help">Helmsman verifies the server certificate and never offers an insecure skip-verification mode.</p><div class="auth-mode-grid"><label class="option-card-v5"><input name="tlsMode" type="radio" value="system" ${tlsMode === "system" ? "checked" : ""}/><span><strong>System trust</strong><small>Use a trusted CA and matching hostname.</small></span></label><label class="option-card-v5"><input name="tlsMode" type="radio" value="pinned" ${tlsMode === "pinned" ? "checked" : ""}/><span><strong>Pinned fingerprint</strong><small>Use the exact SHA-256 leaf certificate.</small></span></label></div></fieldset>
         <div class="service-auth-panel" data-tls-panel="pinned" ${tlsMode === "pinned" ? "" : "hidden"}><label for="portainer-certificate-fingerprint"><span>SHA-256 certificate fingerprint</span><input id="portainer-certificate-fingerprint" name="certificateFingerprint" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore="true" data-bwignore="true" data-lpignore="true" value="${escapeHtml(service?.certificateFingerprint || "")}" ${tlsMode === "pinned" ? "required" : "disabled"} placeholder="64 hexadecimal characters" /><small>Verify the fingerprint through a trusted local channel before saving it.</small></label></div>
-        <fieldset class="auth-method-fieldset portainer-token-fieldset"><legend>Portainer access token</legend><label for="portainer-access-token"><span>Access token</span><input id="portainer-access-token" name="accessToken" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" data-1p-ignore="true" data-bwignore="true" data-lpignore="true" placeholder="${service?.credentialConfigured ? "Blank keeps the saved token" : "Paste the Portainer access token"}" ${service?.credentialConfigured ? "" : "required"}/><small>Create it for a dedicated user limited to the intended environments. Start, restart, and stop require container-management access in that scope.</small></label><p class="auth-retention-note" data-portainer-credential-note>${service?.credentialConfigured ? "Leave this blank to keep the protected token." : "The token is write-only and never returned to this browser."}</p></fieldset>
+        <fieldset class="auth-method-fieldset portainer-token-fieldset"><legend>Portainer access token</legend><label for="portainer-access-token"><span class="sr-only">Access token</span><input id="portainer-access-token" name="accessToken" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" data-1p-ignore="true" data-bwignore="true" data-lpignore="true" placeholder="${service?.credentialConfigured ? "Blank keeps the saved token" : "Paste the Portainer access token"}" ${service?.credentialConfigured ? "" : "required"}/><small>Create it for a dedicated user limited to the intended environments. Start, restart, and stop require container-management access in that scope.</small></label><p class="auth-retention-note" data-portainer-credential-note>${service?.credentialConfigured ? "Leave this blank to keep the protected token." : "The token is write-only and never returned to this browser."}</p></fieldset>
         <div class="form-grid form-grid--two"><label class="check-row"><input name="enabled" type="checkbox" ${service?.enabled === false ? "" : "checked"}/><span><strong>Enable this connection</strong><small>Disabled connections are kept but cannot be used by the monitor.</small></span></label><label class="check-row"><input name="monitoringEnabled" type="checkbox" ${service?.monitoringEnabled === false ? "" : "checked"}/><span><strong>Monitor Portainer</strong><small>Run bounded GET-only checks even when no browser is open.</small></span></label></div>
         <div class="credential-state ${service?.credentialConfigured ? "is-configured" : ""}">${icon(service?.credentialConfigured ? "check" : "lock")}<div><strong>${service?.credentialConfigured ? "Protected access token saved" : "No access token saved"}</strong><span>Saved token values are encrypted, destination-bound, and cannot be displayed by this interface.</span></div></div>
         ${health ? `<div class="service-health-inline" aria-label="Saved Portainer monitor status"><span class="health-dot is-${statusClass(health.state)}" data-portainer-monitor-dot aria-hidden="true"></span><div class="service-health-inline__copy"><small>Saved monitor</small><strong data-portainer-monitor-state>${escapeHtml(portainerConnectionLabel(health))}</strong></div><span data-portainer-monitor-facts>${escapeHtml([health.version ? `Portainer ${health.version}` : "", health.latencyMs === null ? "" : `${health.latencyMs} ms`].filter(Boolean).join(" · "))}</span><span data-portainer-monitor-checked>${escapeHtml(formatTime(health.checkedAt))}</span></div><div class="infrastructure-saved-capabilities" data-portainer-saved-capabilities data-capability-fingerprint="${escapeHtml(portainerEvidenceFingerprint(health))}" aria-label="Latest saved Portainer capability results"${savedEvidence ? "" : " hidden"}>${savedEvidence}</div>` : ""}
@@ -12367,6 +12460,41 @@ function clearAuthenticatedState() {
   state.lastMarkup = "";
 }
 
+// Signs out every browser except this one, after one confirmation. Each
+// session is revoked through the same route as its own Revoke button.
+async function revokeOtherBrowserSessions() {
+  if (state.sessionMutation) return;
+  const others = state.sessions.items.filter((session) => session.id !== state.sessions.currentSessionId && SESSION_ID_PATTERN.test(String(session.id || "")));
+  if (!others.length) return;
+  const confirmed = await confirmControl({
+    title: `Sign out ${others.length} other browser${others.length === 1 ? "" : "s"}?`,
+    message: "Each of them will have to sign in with Jellyfin again. This browser stays signed in.",
+    confirmLabel: "Sign them out",
+    tone: "danger"
+  });
+  if (!confirmed) return;
+  state.sessionMutation = "others";
+  state.lastMarkup = "";
+  renderPage({ force: true, preserveFocus: true });
+  const revoked = new Set();
+  let failure = "";
+  for (const session of others) {
+    try {
+      await api(`/api/v2/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+      revoked.add(session.id);
+    } catch (error) {
+      failure ||= error.message;
+    }
+  }
+  state.sessions = { ...state.sessions, items: state.sessions.items.filter((session) => !revoked.has(session.id)) };
+  state.sessionMutation = "";
+  showToast(failure
+    ? `Signed out ${revoked.size} of ${others.length} browsers. ${failure}`
+    : `Signed out ${revoked.size} other browser${revoked.size === 1 ? "" : "s"}.`, failure ? "danger" : "success");
+  state.lastMarkup = "";
+  renderPage({ force: true, preserveFocus: true });
+}
+
 async function revokeBrowserSession(sessionId) {
   if (!SESSION_ID_PATTERN.test(String(sessionId || "")) || state.sessionMutation) return;
   const isCurrent = sessionId === state.sessions.currentSessionId || sessionId === state.status?.session?.id;
@@ -12766,6 +12894,16 @@ document.addEventListener("click", async (event) => {
     else showToast(state.sessions.error, "danger");
     if (target.isConnected) target.disabled = false;
   }
+  if (action === "sessions-show-all") {
+    state.sessions = { ...state.sessions, showAll: true };
+    state.lastMarkup = "";
+    renderPage({ force: true, preserveFocus: true });
+    return;
+  }
+  if (action === "revoke-other-sessions") {
+    await revokeOtherBrowserSessions();
+    return;
+  }
   if (action === "revoke-session") {
     target.disabled = true;
     await revokeBrowserSession(target.dataset.sessionId);
@@ -13008,6 +13146,13 @@ document.addEventListener("submit", (event) => {
 });
 
 window.addEventListener("hashchange", async () => {
+  if (adoptRouteWorkspace()) {
+    closeModal();
+    closeMediaDrawer({ restoreFocus: false });
+    if (["system", "infrastructure"].includes(state.workspace) && state.status?.authenticated) {
+      void loadInfrastructureTargets({ render: true });
+    }
+  }
   closeControlConfirmation(false, { restoreFocus: false });
   closeMediaDrawer({ restoreFocus: false });
   if (currentRoute() === "logs"
@@ -13254,12 +13399,140 @@ document.addEventListener("change", (event) => {
   rerenderAgent();
   if (other) document.querySelector("#agent-ai-form input[name='modelOther']")?.focus();
 });
+// Ask stays disabled while its question box is empty.
+function syncAskButtons() {
+  for (const input of document.querySelectorAll?.("#agent-ask-input, #agent-helper-input") || []) {
+    const button = input.form?.querySelector?.("[data-needs-question]");
+    if (button && !state.agent.asking) button.disabled = !String(input.value || "").trim();
+  }
+}
+
+document.addEventListener("input", (event) => {
+  if (!event.target?.matches?.("#agent-ask-input, #agent-helper-input")) return;
+  const button = event.target.form?.querySelector("[data-needs-question]");
+  if (button && !state.agent.asking) button.disabled = !event.target.value.trim();
+});
 document.addEventListener("input", (event) => {
   if (!event.target?.matches?.("#agent-ai-form input[name='modelOther']")) return;
   state.agent.models = { ...(state.agent.models || {}), typed: event.target.value };
 });
 
+// Required fields are checked by the browser, but its own bubble shows one
+// field at a time in the system's style. Each invalid field instead gets a
+// message under it, all at once, and the first one takes focus.
+function fieldMessageHolder(field) {
+  return field.closest("label") || field.parentElement;
+}
+
+document.addEventListener("invalid", (event) => {
+  const field = event.target;
+  if (!field || field.nodeType !== 1 || !field.form) return;
+  event.preventDefault();
+  field.setAttribute("aria-invalid", "true");
+  const holder = fieldMessageHolder(field);
+  if (!holder) return;
+  let message = holder.querySelector(":scope > .field-error");
+  if (!message) {
+    message = document.createElement("small");
+    message.className = "field-error";
+    message.id = `${field.id || field.name || "field"}-error-${Math.random().toString(36).slice(2, 8)}`;
+    holder.append(message);
+  }
+  message.textContent = field.validity.valueMissing ? "Required." : field.validationMessage;
+  field.setAttribute("aria-describedby", [field.getAttribute("aria-describedby"), message.id].filter(Boolean).join(" "));
+  const first = field.form.querySelector("[aria-invalid='true']");
+  if (first === field) requestAnimationFrame(() => field.focus({ preventScroll: false }));
+}, true);
+
+document.addEventListener("input", (event) => {
+  const field = event.target;
+  if (!field || field.nodeType !== 1 || field.getAttribute?.("aria-invalid") !== "true") return;
+  if (typeof field.checkValidity === "function" && !field.validity.valid) return;
+  field.removeAttribute("aria-invalid");
+  fieldMessageHolder(field)?.querySelector(":scope > .field-error")?.remove();
+});
+
+// The phone bottom bar holds four links and More; the rest open in a sheet.
+// The page you are on always keeps a slot in the bar.
+const MOBILE_NAV_SLOTS = 4;
+function updateMobileNav() {
+  const nav = document.querySelector(".mobile-nav");
+  if (!nav) return;
+  const links = [...nav.querySelectorAll(":scope > a")].filter((link) => !link.hidden);
+  let more = nav.querySelector(":scope > .mobile-nav__more");
+  let sheet = document.querySelector(".mobile-nav-sheet");
+  const overflow = links.length > MOBILE_NAV_SLOTS + 1;
+  links.forEach((link) => link.classList.remove("is-overflow"));
+  if (!overflow) {
+    more?.remove();
+    sheet?.remove();
+    return;
+  }
+  const activeIndex = links.findIndex((link) => link.classList.contains("is-active"));
+  const inBar = links.slice(0, MOBILE_NAV_SLOTS);
+  if (activeIndex >= MOBILE_NAV_SLOTS) inBar[MOBILE_NAV_SLOTS - 1] = links[activeIndex];
+  const rest = links.filter((link) => !inBar.includes(link));
+  rest.forEach((link) => link.classList.add("is-overflow"));
+  if (!more) {
+    more = document.createElement("button");
+    more.type = "button";
+    more.className = "mobile-nav__more";
+    more.setAttribute("aria-haspopup", "true");
+    more.setAttribute("aria-expanded", "false");
+    setMarkup(more, `${icon("more")}<span>More</span>`);
+    more.addEventListener("click", () => toggleMobileNavSheet());
+    nav.append(more);
+  }
+  if (!sheet) {
+    sheet = document.createElement("div");
+    sheet.className = "mobile-nav-sheet";
+    sheet.hidden = true;
+    sheet.id = "mobile-nav-sheet";
+    sheet.setAttribute("role", "dialog");
+    sheet.setAttribute("aria-label", "More pages");
+    sheet.addEventListener("click", (event) => {
+      if (event.target === sheet || event.target.closest("a")) toggleMobileNavSheet(false);
+    });
+    document.body.append(sheet);
+  }
+  more.setAttribute("aria-controls", sheet.id);
+  more.classList.toggle("is-active", rest.some((link) => link.classList.contains("is-active")));
+  setMarkup(sheet, `<div class="mobile-nav-sheet__panel">${rest.map((link) => link.outerHTML.replace(' class="', ' class="mobile-nav-sheet__link ').replace("is-overflow", "")).join("")}</div>`);
+}
+
+function toggleMobileNavSheet(open) {
+  const sheet = document.querySelector(".mobile-nav-sheet");
+  const more = document.querySelector(".mobile-nav__more");
+  if (!sheet || !more) return;
+  const next = typeof open === "boolean" ? open : sheet.hidden;
+  sheet.hidden = !next;
+  more.setAttribute("aria-expanded", next ? "true" : "false");
+  if (next) sheet.querySelector("a")?.focus();
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && document.querySelector(".mobile-nav-sheet:not([hidden])")) {
+    toggleMobileNavSheet(false);
+    document.querySelector(".mobile-nav__more")?.focus();
+  }
+});
+
+// Horizontal tab strips keep the selected tab in view after a redraw; it
+// used to scroll back to the start, hiding the tab you had just picked.
+function keepActiveTabsInView() {
+  document.querySelectorAll(".settings-tabs, .logging-subnav, .main-content .filter-chips").forEach((strip) => {
+    if (strip.scrollWidth <= strip.clientWidth + 1) return;
+    const active = strip.querySelector(".is-active, [aria-selected='true'], [aria-current='page']");
+    if (!active) return;
+    const left = active.offsetLeft - strip.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (left < strip.scrollLeft) strip.scrollLeft = Math.max(0, left - 12);
+    else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth + 12;
+  });
+}
+
 initializeGlobalSearch();
+adoptRouteWorkspace();
 if (!location.hash || !ROUTES.has(rawRoute())) location.replace(`#/${workspaceLandingRoute(state.workspace)}`);
 initialize();
 

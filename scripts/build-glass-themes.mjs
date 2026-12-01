@@ -33,7 +33,8 @@ const SOURCES = [
   "src/ui/obsidian-glass.css",
   "src/ui/network-map.css",
   "src/ui/selftest.css",
-  "src/ui/launchpad.css"
+  "src/ui/launchpad.css",
+  "src/ui/fixes.css"
 ];
 const SHARED_SOURCE = "scripts/themes/glass-shared.css";
 const sourceFor = (id) => `scripts/themes/${id}.css`;

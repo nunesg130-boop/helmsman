@@ -2120,6 +2120,24 @@ html[data-theme="glass-light"] .lp-check input{accent-color:var(--accent)}
  html[data-theme="glass-light"] .lp-panel{border-radius:18px 18px 0 0}
 }
 html[data-theme="glass-light"] .lp-grid.is-drop-target{outline:1px dashed var(--line-strong);border-radius:18px}
+html[data-theme="glass-light"] .sr-only,html[data-theme="glass-light"] :is(input, select, textarea, label, span, h2, h3, legend).sr-only{border:0 !important}
+html[data-theme="glass-light"] .lp-tile iframe,html[data-theme="glass-light"] iframe[data-lp-iframe]{background:var(--surface-solid, rgba(243, 247, 245, 0.74))}
+html[data-theme="glass-light"] .field-error{color:var(--danger)}
+html[data-theme="glass-light"] :is(input, select, textarea)[aria-invalid="true"]{border-color:var(--danger) !important;box-shadow:0 0 0 1px var(--danger)}
+html[data-theme="glass-light"] .mobile-nav__more{border:1px solid transparent;border-radius:18px;background:transparent;color:var(--muted)}
+html[data-theme="glass-light"] .mobile-nav__more svg{fill:currentColor;stroke:currentColor}
+html[data-theme="glass-light"] .mobile-nav__more.is-active,html[data-theme="glass-light"] .mobile-nav__more[aria-expanded="true"]{border-color:var(--line-strong);background:var(--surface-strong);color:var(--text)}
+html[data-theme="glass-light"] .mobile-nav-sheet{background:rgba(253, 254, 254, 0.333)}
+html[data-theme="glass-light"] .mobile-nav-sheet__panel{border:1px solid var(--line-strong);border-radius:24px;background:var(--surface-solid);box-shadow:var(--shadow-float)}
+html[data-theme="glass-light"] .mobile-nav-sheet__link{border:1px solid var(--line);border-radius:18px;color:var(--text-soft)}
+html[data-theme="glass-light"] .mobile-nav-sheet__link svg,html[data-theme="glass-light"] .mobile-nav-sheet__link img{fill:none;stroke:currentColor}
+html[data-theme="glass-light"] .mobile-nav-sheet__link.is-active{border-color:var(--accent-border);color:var(--text)}
+@media (hover: none){
+ html[data-theme="glass-light"] :is(.filter-chip, .segmented-control button, .logging-subnav a, .topbar-workspace-switch button):hover:not(:focus-visible):not(.is-active):not([aria-selected="true"]):not([aria-pressed="true"]):not([aria-current="page"]){background:transparent;color:var(--muted)}
+}
+html[data-theme="glass-light"] .infrastructure-signal-row__link::after{border-radius:inherit}
+html[data-theme="glass-light"] .system-pipeline-list small,html[data-theme="glass-light"] .system-service-list small{color:#4d6a5c}
+html[data-theme="glass-light"] .setup-v5__header .section-kicker,html[data-theme="glass-light"] .setup-v5 .section-kicker{color:#4d6a5c}
 
 /* ---- hand-written: scripts/themes/glass-shared.css ---- */
 /* ======================================================================
@@ -2418,10 +2436,14 @@ html[data-glass-motion="on"] :is(.poster-card, .lp-tile__surface, .service-card-
  * blur instead of sliding in. These replace the Default entry animations
  * by name, and only while this stylesheet is loaded. */
 @keyframes glass-materialize {
+  /* Uses the standalone scale property, never transform: dialogs, drawers
+   * and toasts are positioned with transform (translate(-50%, -50%)), and
+   * an animation that set transform would replace that and push them off
+   * centre. */
   from {
     opacity: 0;
     filter: blur(14px);
-    transform: scale(0.972);
+    scale: 0.972;
   }
 
   60% {
@@ -2432,7 +2454,7 @@ html[data-glass-motion="on"] :is(.poster-card, .lp-tile__surface, .service-card-
   to {
     opacity: 1;
     filter: none;
-    transform: none;
+    scale: 1;
   }
 }
 
