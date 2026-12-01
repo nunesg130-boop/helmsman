@@ -1,4 +1,4 @@
-# Helmsman v1.21.0
+# Helmsman v1.22.0
 
 Helmsman is a self-hosted operations center for a homelab's media services and infrastructure. It runs as one portable Linux container on Docker Desktop, Linux, macOS, compatible NAS platforms, AMD64, and ARM64.
 
@@ -14,6 +14,18 @@ Helmsman is a self-hosted operations center for a homelab's media services and i
 This Helmsman is the media and infrastructure dashboard in this repository. It
 is not affiliated with or derived from the existing Kubernetes project also
 named [Helmsman](https://github.com/mkubaczyk/helmsman).
+
+## v1.22.0
+
+**Fixes from a full review of the interface.** Every page, dialog and menu was opened at desktop, laptop, tablet and phone sizes, in all three themes, on the demo and on a live install. This release fixes what showed up in both. Nothing about your data or settings changes.
+
+- **Dialogs stay centred in the glass themes.** The opening animation used to push dialogs (such as **Proxmox → Main endpoint**) down and to the right.
+- **Links open the page they name.** A bookmarked or shared link to a page in another workspace (for example `#/portainer` while you were in Media) now switches to that workspace instead of dropping you on its Overview. The Health tiles now go to **Requests** or **Activity**, not back to the page they sit on.
+- **Layout:** Portainer rows no longer squeeze the container name to nothing when a container has many ports; the Calendar becomes a list on narrow screens; long values wrap instead of spilling; Settings cards have even spacing; the Training tab no longer scrolls sideways; the floating helper no longer covers the end of a page; the Security dialog's close button sits in the corner.
+- **Tablets** (761–1099px wide) get the icon rail by default, so pages have room; the toggle still opens the full sidebar.
+- **Phones:** the bottom bar shows four pages and **More**, with the page you're on always in the bar; the alerts bell is back; tab strips keep the selected tab in view; touch screens no longer leave a tab looking selected after you tap past it; Health and Requests rows are more compact.
+- **Controls:** keyboard focus stays where it was during the live refresh; the Launchpad tile menu takes focus and closes with Escape; **Ask** is disabled until you type a question; required fields show a message under each one instead of the browser's bubble; **Settings → Access** can sign out all other browsers at once and shows five browsers until you ask for all; Proxmox and Portainer have an **Add** button once one is connected; the profile button shows your initials and no longer has a menu arrow; the sign-in screen hides navigation you can't use yet.
+- **Accessibility:** no label is smaller than 11px; small links and the Advanced toggle are at least 24px tall; whole infrastructure signal rows are clickable; two low-contrast labels are darker or lighter as needed; a disabled main button in Glass Dark no longer looks enabled.
 
 ## v1.21.0
 
@@ -618,7 +630,7 @@ Helmsman's project-owned logging mark. Original generic VM/container workload
 drawings are also bundled. See
 [the asset notices](assets/services/THIRD_PARTY_NOTICES.md).
 
-Helmsman v1.21.0 combines built-in logging, optional Loki search, Portainer monitoring, a private persistent state/artwork cache, and a small, fixed set of confirmed recovery actions under Infrastructure with targeted media recovery actions and Helmsman's cluster-aware Proxmox model:
+Helmsman v1.22.0 combines built-in logging, optional Loki search, Portainer monitoring, a private persistent state/artwork cache, and a small, fixed set of confirmed recovery actions under Infrastructure with targeted media recovery actions and Helmsman's cluster-aware Proxmox model:
 
 - Media and Infrastructure are separate workspaces inside the same authenticated application, and only the selected workspace's navigation is shown;
 - the desktop sidebar collapses to an icon rail, remembers that preference, keeps its navigation scrollable at high browser zoom, and keeps its collapse control in the sidebar's brand row (under the brand mark when collapsed);
@@ -665,7 +677,7 @@ Helmsman v1.21.0 combines built-in logging, optional Loki search, Portainer moni
 
 ## Deploy the published container
 
-Helmsman is distributed as the public Linux AMD64/ARM64 image `ghcr.io/nunesg130-boop/helmsman`. The `v1.21.0` Git tag runs the contracts and architecture smoke tests, publishes the version, `latest`, and full-commit image tags, and creates a GitHub Release containing ready-to-use `compose.yaml`, `container.env.example`, and `SHA256SUMS` assets. The release deployment files pin `ghcr.io/nunesg130-boop/helmsman` to the exact multi-architecture manifest digest (`@sha256:...`).
+Helmsman is distributed as the public Linux AMD64/ARM64 image `ghcr.io/nunesg130-boop/helmsman`. The `v1.22.0` Git tag runs the contracts and architecture smoke tests, publishes the version, `latest`, and full-commit image tags, and creates a GitHub Release containing ready-to-use `compose.yaml`, `container.env.example`, and `SHA256SUMS` assets. The release deployment files pin `ghcr.io/nunesg130-boop/helmsman` to the exact multi-architecture manifest digest (`@sha256:...`).
 
 Download those three files from the matching [GitHub Release](https://github.com/nunesg130-boop/helmsman/releases) into one directory, verify the two deployment files against `SHA256SUMS`, open a terminal there, and make sure Docker Desktop or Docker Engine is running. No source checkout, Dockerfile, Node.js installation, or server-side image build is required.
 

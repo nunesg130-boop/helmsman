@@ -4472,7 +4472,11 @@ async function portainerInfrastructureContract() {
   assert.doesNotMatch(environment.main.innerHTML, /Container Control|CONTAINERS_UNHEALTHY|reverse-proxy is unhealthy/u, "Media Health must not render Portainer incidents");
   environment.location.hash = "#/portainer";
   await environment.dispatchWindow("hashchange", { type: "hashchange" });
-  assert.equal(environment.location.hash, "#/overview", "Media must canonicalize an Infrastructure-only Portainer route to Overview");
+  // A link to an Infrastructure page opens that page in its own workspace
+  // instead of being rewritten to the current workspace's Overview.
+  assert.equal(environment.location.hash, "#/portainer", "an Infrastructure-only Portainer link must keep its page");
+  assert.match(environment.main.innerHTML, /Container Control/u, "a Portainer link opened from Media must switch to Infrastructure");
+  await environment.dispatchDocument("click", { target: mediaSwitch });
 
   snapshot.infrastructure.services[0].inventory.containers[0].state = "running";
   snapshot.infrastructure.services[0].inventory.containers[0].status = "Up 3 hours (healthy)";

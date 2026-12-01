@@ -1881,6 +1881,22 @@ html[data-theme="glass-dark"] .lp-check input{accent-color:var(--accent)}
  html[data-theme="glass-dark"] .lp-panel{border-radius:18px 18px 0 0}
 }
 html[data-theme="glass-dark"] .lp-grid.is-drop-target{border-radius:18px}
+html[data-theme="glass-dark"] .lp-tile iframe,html[data-theme="glass-dark"] iframe[data-lp-iframe]{background:var(--surface-solid, rgba(20, 25, 23, 0.6))}
+html[data-theme="glass-dark"] .field-error{color:var(--danger)}
+html[data-theme="glass-dark"] .mobile-nav__more{border-radius:18px;background:transparent;color:var(--muted)}
+html[data-theme="glass-dark"] .mobile-nav__more svg{fill:currentColor;stroke:currentColor}
+html[data-theme="glass-dark"] .mobile-nav__more.is-active,html[data-theme="glass-dark"] .mobile-nav__more[aria-expanded="true"]{background:var(--surface-strong);color:var(--text)}
+html[data-theme="glass-dark"] .mobile-nav-sheet{background:rgba(0, 0, 0, 0.45)}
+html[data-theme="glass-dark"] .mobile-nav-sheet__panel{border-radius:24px;background:var(--surface-solid)}
+html[data-theme="glass-dark"] .mobile-nav-sheet__link{border-radius:18px;color:var(--text-soft)}
+html[data-theme="glass-dark"] .mobile-nav-sheet__link svg,html[data-theme="glass-dark"] .mobile-nav-sheet__link img{fill:none;stroke:currentColor}
+html[data-theme="glass-dark"] .mobile-nav-sheet__link.is-active{color:var(--text)}
+@media (hover: none){
+ html[data-theme="glass-dark"] :is(.filter-chip, .segmented-control button, .logging-subnav a, .topbar-workspace-switch button):hover:not(:focus-visible):not(.is-active):not([aria-selected="true"]):not([aria-pressed="true"]):not([aria-current="page"]){background:transparent;color:var(--muted)}
+}
+html[data-theme="glass-dark"] .infrastructure-signal-row__link::after{border-radius:inherit}
+html[data-theme="glass-dark"] .system-pipeline-list small,html[data-theme="glass-dark"] .system-service-list small{color:#909198}
+html[data-theme="glass-dark"] .setup-v5__header .section-kicker,html[data-theme="glass-dark"] .setup-v5 .section-kicker{color:#92939b}
 
 /* ---- hand-written: scripts/themes/glass-shared.css ---- */
 /* ======================================================================
@@ -2179,10 +2195,14 @@ html[data-glass-motion="on"] :is(.poster-card, .lp-tile__surface, .service-card-
  * blur instead of sliding in. These replace the Default entry animations
  * by name, and only while this stylesheet is loaded. */
 @keyframes glass-materialize {
+  /* Uses the standalone scale property, never transform: dialogs, drawers
+   * and toasts are positioned with transform (translate(-50%, -50%)), and
+   * an animation that set transform would replace that and push them off
+   * centre. */
   from {
     opacity: 0;
     filter: blur(14px);
-    transform: scale(0.972);
+    scale: 0.972;
   }
 
   60% {
@@ -2193,7 +2213,7 @@ html[data-glass-motion="on"] :is(.poster-card, .lp-tile__surface, .service-card-
   to {
     opacity: 1;
     filter: none;
-    transform: none;
+    scale: 1;
   }
 }
 
@@ -2269,14 +2289,14 @@ html[data-glass-lens="on"] :is(.toast, .helmsman-search__panel, .agent-helper__p
 }
 
 /* Filled buttons deepen to forest green; their label turns white to match. */
-html[data-theme="glass-dark"] body :is(a, button, label):is(.button--primary, .primary-button) {
+html[data-theme="glass-dark"] body :is(a, button, label):is(.button--primary, .primary-button):not(:disabled):not([aria-disabled="true"]) {
   border-color: rgba(120, 232, 168, 0.34);
   background: linear-gradient(180deg, #1f7a48, #155c36);
   box-shadow: 0 10px 26px rgba(10, 60, 34, 0.5), inset 0 1px rgba(214, 255, 232, 0.22);
   color: #f4fff8;
 }
 
-html[data-theme="glass-dark"] body :is(a, button, label):is(.button--primary, .primary-button):is(:hover, :focus-visible) {
+html[data-theme="glass-dark"] body :is(a, button, label):is(.button--primary, .primary-button):not(:disabled):is(:hover, :focus-visible) {
   border-color: rgba(120, 232, 168, 0.5);
   background: linear-gradient(180deg, #24894f, #18683d);
   color: #ffffff;

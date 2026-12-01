@@ -48,6 +48,7 @@
 !src/ui/obsidian-glass.css
 !src/ui/network-map.css
 !src/ui/security.css
+!src/ui/fixes.css
 !src/ui/launchpad.css
 !src/ui/launchpad.js
 !src/ui/launchpad-grid.js

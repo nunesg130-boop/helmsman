@@ -34,14 +34,14 @@
 }
 
 /* Filled buttons deepen to forest green; their label turns white to match. */
-html[data-theme="glass-dark"] body :is(a, button, label):is(.button--primary, .primary-button) {
+html[data-theme="glass-dark"] body :is(a, button, label):is(.button--primary, .primary-button):not(:disabled):not([aria-disabled="true"]) {
   border-color: rgba(120, 232, 168, 0.34);
   background: linear-gradient(180deg, #1f7a48, #155c36);
   box-shadow: 0 10px 26px rgba(10, 60, 34, 0.5), inset 0 1px rgba(214, 255, 232, 0.22);
   color: #f4fff8;
 }
 
-html[data-theme="glass-dark"] body :is(a, button, label):is(.button--primary, .primary-button):is(:hover, :focus-visible) {
+html[data-theme="glass-dark"] body :is(a, button, label):is(.button--primary, .primary-button):not(:disabled):is(:hover, :focus-visible) {
   border-color: rgba(120, 232, 168, 0.5);
   background: linear-gradient(180deg, #24894f, #18683d);
   color: #ffffff;

@@ -1,0 +1,509 @@
+/*
+ * Helmsman v1.22.0 interface fixes.
+ *
+ * Loaded after every other Default stylesheet so each fix wins without
+ * editing the long Obsidian Glass cascade. Each block names the problem it
+ * solves; the review that found them is "Helmsman UI review, December 2026".
+ * The glass themes pick these rules up through scripts/build-glass-themes.mjs.
+ */
+
+/* Visually hidden means 1px, always. `.settings-card-v5 input` (and other
+ * width: 100% field rules) outranked .sr-only, so the hidden "Choose file"
+ * input on Settings > Agent > Training was 1,440px wide and the page
+ * scrolled sideways. */
+.sr-only,
+:is(input, select, textarea, label, span, h2, h3, legend).sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  min-width: 0 !important;
+  max-width: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+/* Room for Helmy. The floating helper sits over the bottom-right corner, so
+ * the page gets a bottom gutter tall enough to scroll anything out from
+ * under him. */
+body.has-agent-helper .main-content > :last-child {
+  padding-bottom: 168px;
+}
+
+/* A dialog header with only a title block and a close button keeps the
+ * button in the top-right corner. The shared header grid expects three
+ * children (mark, title, button); with two, the button landed beside the
+ * title. */
+.modal-card__header:not(:has(> :nth-child(3))) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+/* Portainer container rows. The row is laid out against its own width, not
+ * the window's: below 760px it stacks, and the identity column always keeps
+ * at least 200px. Before, a container with many port mappings (gluetun has
+ * eleven) pushed the identity column to 0px and its name, ID and image
+ * overlapped the Runtime and Stack columns. */
+.portainer-container-list {
+  container-type: inline-size;
+  container-name: portainer-rows;
+}
+
+.portainer-container-row {
+  grid-template-columns: minmax(200px, 1.2fr) minmax(150px, 0.7fr) minmax(150px, 0.7fr) minmax(170px, 1fr) minmax(130px, auto);
+}
+
+.portainer-container-row > * {
+  min-width: 0;
+}
+
+.portainer-container-identity :is(strong, small, code) {
+  overflow-wrap: anywhere;
+}
+
+.portainer-container-ports {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 5px;
+}
+
+.portainer-container-ports > span:first-child {
+  flex-basis: 100%;
+}
+
+@container portainer-rows (max-width: 1100px) {
+  .portainer-container-row {
+    grid-template-columns: minmax(200px, 1fr) minmax(150px, 0.8fr) minmax(130px, auto);
+    grid-template-areas:
+      "identity runtime actions"
+      "identity placement placement"
+      "ports ports ports";
+  }
+
+  .portainer-container-identity { grid-area: identity; }
+  .portainer-container-runtime { grid-area: runtime; }
+  .portainer-container-placement { grid-area: placement; }
+  .portainer-container-ports { grid-area: ports; }
+  .portainer-container-actions { grid-area: actions; }
+}
+
+@container portainer-rows (max-width: 760px) {
+  .portainer-container-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "identity actions"
+      "runtime runtime"
+      "placement placement"
+      "ports ports";
+    align-items: start;
+    gap: 10px 14px;
+  }
+
+  .portainer-container-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* Environment metric tiles: the value fits instead of reading "Doc…". */
+.portainer-summary-grid dd {
+  overflow: visible;
+  font-size: clamp(15px, 1.6vw, 22px);
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Media pipeline stages: descriptions wrap instead of running into the
+ * neighbouring stage. */
+:is(.system-pipeline-list, .operations-pipeline__list) :is(strong, small) {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+}
+
+/* Calendar. A day column is narrow, so an entry puts its cover above the
+ * title once the column is under 190px, and titles break between words
+ * instead of anywhere ("Midnight Cartograp / hers"). */
+.calendar-day {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.calendar-entry > span > strong {
+  overflow-wrap: break-word;
+  word-break: normal;
+  hyphens: auto;
+}
+
+@container (max-width: 190px) {
+  .calendar-entry {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .calendar-entry > :first-child:not(span) {
+    width: 100%;
+    max-width: none;
+    height: 56px;
+    aspect-ratio: auto;
+  }
+}
+
+/* Below 1,100px the week becomes a list of the days that have releases. */
+@media (max-width: 1099px) {
+  .week-grid {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    overflow: visible !important;
+  }
+
+  .calendar-day:not(:has(.calendar-entry)):not(.is-today) {
+    display: none;
+  }
+
+  .calendar-day {
+    min-height: 0 !important;
+  }
+
+  .calendar-day .calendar-entry {
+    grid-template-columns: 56px minmax(0, 1fr) !important;
+  }
+}
+
+/* Media Overview service health lists every service; it no longer hides the
+ * last ones inside an unmarked scroll area. */
+.media-home-card--services .operations-services__list {
+  flex: 0 0 auto !important;
+  max-height: none !important;
+  overflow: visible !important;
+}
+
+/* Settings cards: one spacing rhythm. The title row no longer carries 60px
+ * of empty height, and every block in a card body is 12px from the next
+ * (the agent form used to butt fields against each other). */
+.settings-card-v5 > header {
+  min-height: 0;
+  padding-bottom: 4px;
+}
+
+.settings-card-v5__body {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding-top: 12px;
+}
+
+.settings-card-v5__body > * {
+  margin-block: 0;
+}
+
+.settings-card-v5__body > h4 {
+  margin-top: 8px;
+}
+
+.settings-card-v5__body > .button-row {
+  margin-top: 4px;
+}
+
+/* Launchpad embedded pages ask for a dark frame, so a page that refuses to
+ * be framed shows the browser's dark error page instead of a bright box. */
+.lp-tile iframe,
+iframe[data-lp-iframe] {
+  color-scheme: dark;
+  background: var(--surface-solid, #141417);
+}
+
+/* Series details: the seasons heading sits under its label, and the drawer
+ * no longer scrolls sideways (the hero art is scaled slightly). */
+.drawer-season-panel > header {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+}
+
+.drawer-visual {
+  overflow: hidden;
+}
+
+/* Network map on a phone: the toolbar wraps instead of running off the edge,
+ * and the stage stays inside the card. */
+@media (max-width: 620px) {
+  .network-toolbar,
+  .network-map__toolbar,
+  [class*="network"][class*="toolbar"] {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .network-stage-wrap,
+  .network-map__stage,
+  .network-viewport {
+    max-width: 100%;
+    overflow: hidden;
+  }
+}
+
+/* ======================================================================
+ * Controls
+ * ====================================================================== */
+
+/* The profile button goes straight to Access settings, so it no longer
+ * carries a chevron that promised a menu. */
+.topbar-profile-cluster > svg {
+  display: none;
+}
+
+/* Inline messages for required fields (see the invalid handler in
+ * app-v5.js), in place of the browser's own bubble. */
+.field-error {
+  display: block;
+  margin-top: 6px;
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 560;
+}
+
+:is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--danger) !important;
+  box-shadow: 0 0 0 1px var(--danger);
+}
+
+/* Authorized browsers: the bulk actions sit above the list. */
+.session-list-v5__actions {
+  margin: 0 0 10px;
+}
+
+/* ======================================================================
+ * Phone and tablet
+ * ====================================================================== */
+
+/* Bottom bar: four links and More; the rest live in the More sheet. */
+.mobile-nav > a.is-overflow {
+  display: none !important;
+}
+
+.mobile-nav__more {
+  display: grid;
+  min-width: 62px;
+  flex: 1 0 62px;
+  place-items: center;
+  align-content: center;
+  gap: 3px;
+  padding: 6px 4px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.mobile-nav__more svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  stroke: currentColor;
+}
+
+.mobile-nav__more.is-active,
+.mobile-nav__more[aria-expanded="true"] {
+  border-color: var(--line-strong);
+  background: var(--surface-strong);
+  color: var(--text);
+}
+
+.mobile-nav-sheet {
+  position: fixed;
+  z-index: 70;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  padding: 12px 12px calc(96px + env(safe-area-inset-bottom));
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.mobile-nav-sheet[hidden] {
+  display: none;
+}
+
+.mobile-nav-sheet__panel {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-float);
+}
+
+.mobile-nav-sheet__link {
+  display: grid;
+  min-height: 64px;
+  place-items: center;
+  align-content: center;
+  gap: 5px;
+  padding: 8px 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text-soft);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.mobile-nav-sheet__link svg,
+.mobile-nav-sheet__link img {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  object-fit: contain;
+}
+
+.mobile-nav-sheet__link.is-active {
+  border-color: var(--accent-border);
+  color: var(--text);
+}
+
+@media (min-width: 761px) {
+  .mobile-nav__more,
+  .mobile-nav-sheet {
+    display: none !important;
+  }
+}
+
+/* Touch screens: a tab under your finger no longer keeps its hover look and
+ * pass for the selected one. */
+@media (hover: none) {
+  :is(.filter-chip, .segmented-control button, .logging-subnav a, .topbar-workspace-switch button):hover:not(:focus-visible):not(.is-active):not([aria-selected="true"]):not([aria-pressed="true"]):not([aria-current="page"]) {
+    background: transparent;
+    color: var(--muted);
+  }
+}
+
+/* Health alerts stay reachable on a phone. */
+@media (max-width: 760px) {
+  #privacy-button {
+    display: grid !important;
+  }
+}
+
+/* Signed out: no navigation or health chips that can't be used yet. */
+html[data-auth="signed-out"] :is(
+  .world-switch,
+  .nav-list,
+  .privacy-card,
+  .sidebar-footer,
+  .mobile-nav,
+  .topbar-workspace-switch,
+  .monitor-summary,
+  #privacy-button,
+  .topbar-profile-cluster
+) {
+  display: none !important;
+}
+
+/* Health > Service health on a phone: one compact line per service. */
+@media (max-width: 760px) {
+  .operations-service__states {
+    display: flex !important;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .operations-service__health > small {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important;
+  }
+
+  /* Requests: the status pill moves under the title, so titles get the
+   * width. */
+  .request-row {
+    grid-template-columns: minmax(0, 1fr) auto !important;
+  }
+
+  .request-row .request-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .request-row .request-actions .status-pill {
+    order: 2;
+  }
+}
+
+/* ======================================================================
+ * Accessibility
+ * ====================================================================== */
+
+/* No text under 11px. The 9 and 10px labels (status pills, "View logs",
+ * fact labels, counts) were hard to read. */
+:is(
+  .status-pill,
+  .portainer-container-log-link,
+  .lp-count,
+  .manual-callout__label,
+  .session-current-label,
+  .system-pipeline-list small,
+  .system-service-list small,
+  .count-pill,
+  .operations-service__health > small,
+  .portainer-container-row :is(.portainer-container-placement, .portainer-container-runtime, .portainer-container-ports, .portainer-container-actions) > span:first-child,
+  dl dt,
+  .log-level
+) {
+  font-size: 11px !important;
+}
+
+/* Click targets of at least 24px. */
+.portainer-container-log-link {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  padding: 0 6px;
+}
+
+details.agent-advanced > summary {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  cursor: pointer;
+}
+
+/* Infrastructure signal rows: the whole row opens its page, not only the
+ * 16px chevron. */
+.infrastructure-signal-row {
+  position: relative;
+}
+
+.infrastructure-signal-row__link::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  content: "";
+}
+
+.network-face {
+  min-height: 26px;
+}
+
+/* Contrast: two labels sat just under 4.5:1. */
+.system-pipeline-list small,
+.system-service-list small {
+  color: #8a8b93;
+}
+
+.setup-v5__header .section-kicker,
+.setup-v5 .section-kicker {
+  color: #92939b;
+}

@@ -402,9 +402,14 @@ export function createLaunchpadController(deps) {
     }
     const action = target.dataset.lpAction;
     if (action === "toggle-menu") {
-      view.openMenuTileId = view.openMenuTileId === target.dataset.lpTile ? null : target.dataset.lpTile;
+      const tileId = target.dataset.lpTile;
+      view.openMenuTileId = view.openMenuTileId === tileId ? null : tileId;
       view.openFolderTileId = null;
       render();
+      // The redraw replaces the button, so focus is put back: into the menu
+      // when it opened, on its button when it closed. Escape then reaches
+      // this view's key handler.
+      focusTileMenu(tileId, Boolean(view.openMenuTileId));
     } else if (action === "toggle-folder") {
       view.openFolderTileId = view.openFolderTileId === target.dataset.lpTile ? null : target.dataset.lpTile;
       view.openMenuTileId = null;
@@ -462,13 +467,34 @@ export function createLaunchpadController(deps) {
     globalThis.open?.(tile.engine.replace("{query}", encodeURIComponent(query)), "_blank", "noopener,noreferrer");
   }
 
+  function focusTileMenu(tileId, intoMenu) {
+    if (!root || !tileId) return;
+    const tile = [...root.querySelectorAll(".lp-tile[data-id]")].find((element) => element.dataset.id === tileId);
+    const target = intoMenu
+      ? tile?.querySelector(".lp-tile__menu:not([hidden]) :is(button, a)")
+      : tile?.querySelector("[data-lp-action='toggle-menu']");
+    target?.focus({ preventScroll: true });
+  }
+
+  function closeMenusOnEscape(event) {
+    if (event.key !== "Escape" || !(view.openMenuTileId || view.openFolderTileId)) return false;
+    const tileId = view.openMenuTileId;
+    view.openMenuTileId = null;
+    view.openFolderTileId = null;
+    render();
+    focusTileMenu(tileId, false);
+    return true;
+  }
+
   function onKeyDown(event) {
     if (editor && view.editing && editor.handleKeyDown(event)) return;
-    if (event.key === "Escape" && (view.openMenuTileId || view.openFolderTileId)) {
-      view.openMenuTileId = null;
-      view.openFolderTileId = null;
-      render();
-    }
+    closeMenusOnEscape(event);
+  }
+
+  // Escape also closes a menu when focus has left the Launchpad (a click on
+  // the page background moves focus to the body).
+  function onDocumentKeyDown(event) {
+    if (root && !root.contains(event.target)) closeMenusOnEscape(event);
   }
 
   function onFocusOut(event) {
@@ -521,6 +547,7 @@ export function createLaunchpadController(deps) {
       controller.unmount();
       root = element;
       for (const [type, handler, capture] of listeners) root.addEventListener(type, handler, capture);
+      globalThis.document?.addEventListener?.("keydown", onDocumentKeyDown);
       if (typeof ResizeObserver === "function") {
         resizeObserver = new ResizeObserver(onResize);
         resizeObserver.observe(root);
@@ -561,6 +588,7 @@ export function createLaunchpadController(deps) {
     unmount() {
       if (!root) return;
       for (const [type, handler, capture] of listeners) root.removeEventListener(type, handler, capture);
+      globalThis.document?.removeEventListener?.("keydown", onDocumentKeyDown);
       resizeObserver?.disconnect();
       resizeObserver = null;
       clearInterval(pollTimer);
