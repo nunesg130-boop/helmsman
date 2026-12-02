@@ -414,3 +414,82 @@ test("the demo security engine answers machine detail like a real asset", { time
     await demo.stop();
   }
 });
+
+test("the demo security engine answers incidents, detail, detection status and events", { timeout: 60_000 }, async () => {
+  const demo = await startDemo({ port: 0 });
+  try {
+    const auth = await demoOwner(demo, "Incident test");
+    const get = (path) => request(demo, `/api/v2/security/${path}`, "GET", undefined, auth);
+    const open = await get("incidents?state=open&page=1&pageSize=50");
+    assert.equal(open.json.available, true, JSON.stringify(open.json));
+    const items = open.json.engine.items;
+    assert.equal(items.length, 3);
+    assert.equal(open.json.engine.total, 3);
+    const burst = items.find(({ kind }) => kind === "login_burst");
+    assert.equal(burst.title, "Many failed logins");
+    assert.equal(burst.notification, "sent");
+    assert.equal(burst.assets.length, 2);
+    const port = items.find(({ kind }) => kind === "new_port");
+    assert.equal(port.ping, false);
+    assert.ok(port.unknownReason);
+    assert.equal(port.title, "New listening port");
+    const route = items.find(({ kind }) => kind === "new_way_in");
+    assert.ok(route.wayKey);
+    assert.ok(items.every(({ id, state }) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id) && state === "open"));
+
+    const accepted = await get("incidents?state=accepted");
+    assert.equal(accepted.json.engine.items.length, 1);
+    assert.equal(accepted.json.engine.items[0].closeReason, "accepted: testing a new service");
+    const closed = await get("incidents?state=closed");
+    const reasons = new Set(closed.json.engine.items.map(({ closeReason }) => closeReason));
+    for (const reason of ["quiet", "cleared", "route gone", "confirmed by owner"]) assert.ok(reasons.has(reason), reason);
+    const paged = await get("incidents?page=2&pageSize=2");
+    assert.equal(paged.json.engine.items.length, 2);
+    assert.equal(paged.json.engine.page, 2);
+
+    const detail = await get(`incidents/${burst.id}`);
+    assert.equal(detail.json.available, true, JSON.stringify(detail.json));
+    const timeline = detail.json.engine.timeline;
+    assert.ok(timeline.length >= 3);
+    assert.ok(timeline.every((entry, index) => index === 0 || timeline[index - 1].at <= entry.at), "oldest first");
+    assert.ok(timeline.some(({ kind, summary }) => kind === "notify_sent" && summary === "notification sent (discord)"));
+    assert.ok(timeline.some(({ summary }) => /failed login for admin/u.test(summary)));
+    const missing = await get("incidents/00000000-0000-4000-8000-00000000dead");
+    assert.equal(missing.json.available, false, "an unknown incident is not invented");
+
+    const status = (await get("detection/status")).json.engine;
+    assert.equal(status.sources.find(({ name }) => name === "caddy").state, "unknown");
+    assert.ok(status.sources.find(({ name }) => name === "caddy").lastOkAt);
+    assert.deepEqual(status.sources.map(({ name }) => name).sort(), ["alerts", "caddy", "cloudflare", "dns"]);
+    assert.deepEqual(status.probes.map(({ name }) => name).sort(), ["dns.answers", "dns.blocking"]);
+    assert.equal(status.wireguard.state, "ok");
+    assert.ok(status.wireguard.peers.length > 0 && status.wireguard.peers.every(({ key }) => key.length === 8));
+    assert.equal(status.router.state, "unknown");
+    assert.equal(status.routerVpn.state, "unknown");
+    assert.equal(status.notify.discord.configured, true);
+    assert.equal(status.notify.homeAssistant.configured, false);
+
+    const events = (await get("detection/events?days=7&page=1&pageSize=50")).json.engine;
+    assert.ok(events.items.some(({ kind, count }) => kind === "file_change" && count > 0));
+    assert.ok(events.items.length >= 3);
+  } finally {
+    await demo.stop();
+  }
+});
+
+test("the demo incident routes serve last-good data when the engine is down", { timeout: 60_000 }, async () => {
+  const demo = await startDemo({ port: 0, securityDown: true });
+  try {
+    const auth = await demoOwner(demo, "Incident down test");
+    const list = await request(demo, "/api/v2/security/incidents?state=open&page=1&pageSize=200", "GET", undefined, auth);
+    assert.equal(list.json.available, false);
+    assert.equal(list.json.engine.items.length, 3, "the last good open incidents are served");
+    const status = await request(demo, "/api/v2/security/detection/status", "GET", undefined, auth);
+    assert.equal(status.json.available, false);
+    assert.ok(status.json.engine.sources.length > 0);
+    const events = await request(demo, "/api/v2/security/detection/events?days=7&page=1&pageSize=200", "GET", undefined, auth);
+    assert.ok(events.json.engine.items.length > 0);
+  } finally {
+    await demo.stop();
+  }
+});
