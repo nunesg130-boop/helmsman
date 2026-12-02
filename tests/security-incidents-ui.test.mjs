@@ -422,6 +422,26 @@ test("unavailable with last-good: outage banner + rows; nothing ever: banner alo
   assert.doesNotMatch(plain(never), /Open|No open incidents|Detection|Accepted|Closed/u);
 });
 
+test("with the page-level outage banner shown, Detection and the folds don't repeat it", () => {
+  const cachedAt = NOW - 50 * MINUTE;
+  const down = { available: false, reason: "UNREACHABLE", lastGoodAt: ISO(cachedAt), fetchedAt: ISO(NOW) };
+  const cachedOpen = list([incident(1)]);
+  Object.assign(cachedOpen, down);
+  const html = renderSecurityIncidents({
+    open: cachedOpen,
+    status: status({}, down),
+    accepted: response({ items: [], page: 1, pageSize: 200, total: 0 }, down),
+    closed: response({ items: [], page: 1, pageSize: 50, total: 0 }, down),
+    events: response({ items: [], page: 1, pageSize: 200, total: 0 }, down),
+    expanded: new Set(["incidents-accepted", "incidents-closed", "incidents-events"]),
+    now: NOW
+  });
+  assert.equal((plain(html).match(/Security engine not reporting/gu) || []).length, 1, plain(html));
+  assert.equal((html.match(/class="sec-banner"/gu) || []).length, 1);
+  assert.ok(html.indexOf("sec-banner") < html.indexOf("data-security-section=\"detection\""), "the one banner sits above everything it covers");
+  assert.match(plain(html), /Reporting/u, "the cached detection rows still show");
+});
+
 test("the page has collapsed Accepted, Closed and Low-priority sections that load when opened", () => {
   const collapsed = renderSecurityIncidents({ open: list([]), status: status(), now: NOW });
   for (const id of ["incidents-accepted", "incidents-closed", "incidents-events"]) {

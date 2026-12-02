@@ -217,7 +217,9 @@ function channelRow(name, channel, now) {
   return detectRow(label, `${sent}${error}`);
 }
 
-function detectionCard(statusResponse, now) {
+// covered: the page-level outage banner is already shown above this card, so
+// it doesn't repeat it (one banner per outage).
+function detectionCard(statusResponse, now, { covered = false } = {}) {
   const engine = engineOf(statusResponse);
   if (!engine) {
     return `<section class="sec-card" data-security-section="detection"><h3>Detection</h3><p class="sec-muted">Detection status: unknown. The engine didn't say what it can see.</p></section>`;
@@ -237,7 +239,7 @@ function detectionCard(statusResponse, now) {
   const notify = engine.notify && typeof engine.notify === "object" ? engine.notify : null;
   if (notify) for (const name of Object.keys(notify)) items.push(channelRow(name, notify[name], now));
   // Cached status sits under the outage banner with its last-good time.
-  const stale = statusResponse.available === false ? outageBanner(statusResponse, null, now) : "";
+  const stale = statusResponse.available === false && !covered ? outageBanner(statusResponse, null, now) : "";
   return `<section class="sec-card" data-security-section="detection"><h3>Detection</h3>${stale}${items.length ? `<ul class="sec-list sec-detect">${items.join("")}</ul>` : `<p class="sec-muted">The engine lists nothing it watches.</p>`}</section>`;
 }
 
@@ -258,11 +260,11 @@ function emptyOpenText(statusResponse, health) {
   return "No open incidents that the engine can see.";
 }
 
-function sectionBody(response, render, { what, empty, now }) {
+function sectionBody(response, render, { what, empty, now, covered = false }) {
   if (!response) return `<p class="sec-muted">Loading ${escapeHtml(what)}…</p>`;
   const engine = engineOf(response);
   if (!engine || !Array.isArray(engine.items)) return `<p class="sec-muted">${escapeHtml(`${what.charAt(0).toUpperCase()}${what.slice(1)}: unknown. The engine didn't answer.`)}</p>`;
-  const stale = response.available === false ? outageBanner(response, null, now) : "";
+  const stale = response.available === false && !covered ? outageBanner(response, null, now) : "";
   return `${stale}${render(engine, empty)}`;
 }
 
@@ -329,12 +331,14 @@ export function renderSecurityIncidents(view = {}) {
   if (!engine || !Array.isArray(engine.items)) return `<div class="sec-page">${header(open)}${outage}</div>`;
 
   const health = detectionHealth(view.status);
+  // With the page banner up, the cards below sit under it and don't repeat it.
+  const covered = Boolean(outage);
   const count = openCount(engine);
   const cut = cutNote(engine);
   const openList = rows(engine.items, (incident) => incidentRow(incident, health, now), emptyOpenText(view.status, health));
 
   const accepted = detailsSection(SECTION_IDS.accepted, countTitle("Accepted", view.accepted),
-    sectionBody(view.accepted, (body, empty) => rows(body.items, (incident) => incidentRow(incident, health, now), empty), { what: "accepted incidents", empty: "No accepted incidents.", now }),
+    sectionBody(view.accepted, (body, empty) => rows(body.items, (incident) => incidentRow(incident, health, now), empty), { what: "accepted incidents", empty: "No accepted incidents.", now, covered }),
     { open: expanded.has(SECTION_IDS.accepted) });
   const closed = detailsSection(SECTION_IDS.closed, "Closed",
     sectionBody(view.closed, (body, empty) => {
@@ -342,10 +346,10 @@ export function renderSecurityIncidents(view = {}) {
         ? `<button class="button button--small" type="button" data-security-action="incidents-more">Show more</button>`
         : "";
       return `${rows(body.items, (incident) => incidentRow(incident, health, now, { closed: true }), empty)}${moreButton}`;
-    }, { what: "closed incidents", empty: "No closed incidents.", now }),
+    }, { what: "closed incidents", empty: "No closed incidents.", now, covered }),
     { open: expanded.has(SECTION_IDS.closed) });
   const events = detailsSection(SECTION_IDS.events, "Low-priority events (7 days)",
-    sectionBody(view.events, (body) => eventsBody(body, now), { what: "low-priority events", empty: "", now }),
+    sectionBody(view.events, (body) => eventsBody(body, now), { what: "low-priority events", empty: "", now, covered }),
     { open: expanded.has(SECTION_IDS.events) });
 
   return `<div class="sec-page sec-page--incidents">
@@ -356,7 +360,7 @@ export function renderSecurityIncidents(view = {}) {
       ${cut ? `<p class="sec-muted">${escapeHtml(`The list is cut short: ${cut}.`)}</p>` : ""}
       ${openList}
     </section>
-    ${detectionCard(view.status, now)}
+    ${detectionCard(view.status, now, { covered })}
     ${accepted}
     ${closed}
     ${events}

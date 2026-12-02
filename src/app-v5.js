@@ -144,9 +144,14 @@ const SHARED_ROUTES = new Set(["logs", "settings"]);
 const SYSTEM_ROUTES = new Set(["system", "launchpad", "manual", ...SHARED_ROUTES]);
 const MEDIA_ROUTES = new Set(["overview", "discover", "library", "requests", "activity", "calendar", "health", "connections", ...SHARED_ROUTES]);
 const INFRASTRUCTURE_ROUTES = new Set(["overview", "connectors", "proxmox", "workloads", "portainer", "network", "incidents", ...SHARED_ROUTES]);
-const SECURITY_ROUTES = new Set(["overview", "in-depth", ...SHARED_ROUTES]);
+const SECURITY_ROUTES = new Set(["overview", "security-incidents", "in-depth", ...SHARED_ROUTES]);
+// Security's own pages, as the Security controller draws them.
+const SECURITY_PAGE_ROUTES = new Set(["overview", "security-incidents", "in-depth"]);
 const ROUTES = new Set([...SYSTEM_ROUTES, ...MEDIA_ROUTES, ...INFRASTRUCTURE_ROUTES, ...SECURITY_ROUTES, "home", "pipeline", "services", "environments", "nodes"]);
 const MEDIA_ROUTE_ALIASES = Object.freeze({ home: "overview", pipeline: "health", incidents: "health", services: "connections" });
+// Inside Security, #incidents means its own Incidents page; Infrastructure's
+// Incident center and Media's alias keep their meaning in their workspaces.
+const SECURITY_ROUTE_ALIASES = Object.freeze({ incidents: "security-incidents" });
 const INFRASTRUCTURE_ROUTE_ALIASES = Object.freeze({
   environments: "proxmox",
   nodes: "proxmox",
@@ -279,6 +284,7 @@ const ROUTE_TITLES = Object.freeze({
   portainer: "Portainer",
   network: "Network",
   "in-depth": "In Depth",
+  "security-incidents": "Incidents",
   launchpad: "Launchpad",
   manual: "Manual",
   logs: "Logs",
@@ -661,7 +667,8 @@ function currentRoute() {
     return MEDIA_ROUTES.has(aliased) ? aliased : "overview";
   }
   if (state.workspace === "security") {
-    return SECURITY_ROUTES.has(candidate) ? candidate : "overview";
+    const aliased = SECURITY_ROUTE_ALIASES[candidate] || candidate;
+    return SECURITY_ROUTES.has(aliased) ? aliased : "overview";
   }
   const aliased = INFRASTRUCTURE_ROUTE_ALIASES[candidate] || candidate;
   return INFRASTRUCTURE_ROUTES.has(aliased) ? aliased : "overview";
@@ -8001,7 +8008,7 @@ function syncNetworkPage({ live = false } = {}) {
 }
 
 // Security --------------------------------------------------------------
-// The Security workspace (owner only): Overview and In Depth over
+// The Security workspace (owner only): Overview, Incidents and In Depth over
 // /api/v2/security/*. Like the network map, the page markup is a stable
 // shell; security.js owns what is inside it, fetches, and polls the plan
 // every minute while the workspace is open and the tab is visible.
@@ -8026,7 +8033,7 @@ function renderSecurityPage() {
 
 function syncSecurityPage() {
   const root = main?.querySelector?.("[data-security-root]");
-  const active = state.status?.authenticated && state.workspace === "security" && ["overview", "in-depth"].includes(state.route) && root;
+  const active = state.status?.authenticated && state.workspace === "security" && SECURITY_PAGE_ROUTES.has(state.route) && root;
   if (!active) {
     securityControllerInstance?.unmount();
     return;
@@ -8533,6 +8540,7 @@ const SEARCH_PAGES = Object.freeze([
   { workspace: "infrastructure", route: "network", title: "Network", area: "Infrastructure", terms: "map topology 3d diagram router switch lan" },
   { workspace: "infrastructure", route: "incidents", title: "Incidents", area: "Infrastructure", terms: "alerts problems" },
   { workspace: "security", route: "overview", title: "Security overview", area: "Security", terms: "vulnerabilities fix plan kev patches updates cve" },
+  { workspace: "security", route: "security-incidents", title: "Security incidents", area: "Security", terms: "detection alerts logins" },
   { workspace: "security", route: "in-depth", title: "Security in depth", area: "Security", terms: "machines public routes container images unknowns exclusions accepted risks holds" },
   { workspace: "system", route: "logs", title: "Logs", area: "Shared", terms: "journal loki events" },
   { workspace: "system", route: "settings", title: "Settings", area: "Shared", terms: "sessions network security" }
@@ -8815,7 +8823,7 @@ function renderAuthenticatedRoute() {
     return renderSettingsPage();
   }
   if (state.workspace === "security") {
-    if (state.route === "overview" || state.route === "in-depth") return renderSecurityPage();
+    if (SECURITY_PAGE_ROUTES.has(state.route)) return renderSecurityPage();
     if (state.route === "logs") return renderLogsPage();
     return renderSettingsPage();
   }

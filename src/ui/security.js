@@ -11,6 +11,14 @@
 // never shown as fixed.
 
 import { escapeOperationsHtml as escapeHtml } from "./operations-views.js";
+// Circular with security-incidents.js: allowed only because neither module
+// uses the other's bindings while it is being evaluated (no top-level calls).
+import {
+  SECURITY_OPEN_INCIDENTS_PATH,
+  renderIncidentDetail,
+  renderIncidentsOverviewLine,
+  renderSecurityIncidents
+} from "./security-incidents.js";
 
 // Shared with security-incidents.js.
 export { escapeHtml };
@@ -326,6 +334,7 @@ function expiringHolds(holdsResponse, now) {
 
 /**
  * view: { plan: /plan response | null, holds: /holds response | null,
+ *         incidentsLine?: markup from renderIncidentsOverviewLine,
  *         now: ms, expanded?: Set of open section ids }
  */
 export function renderSecurityOverview(view = {}) {
@@ -372,6 +381,7 @@ export function renderSecurityOverview(view = {}) {
     ${header(engine, response, now)}
     ${banner}
     <section class="sec-card sec-summary">
+      ${typeof view.incidentsLine === "string" ? view.incidentsLine : ""}
       <p class="sec-count-line">${escapeHtml(countLine)}</p>
       <p class="sec-posture">${escapeHtml(postureLine(engine.posture))}</p>
       ${marks ? "" : `<p class="sec-muted">Can't show your done marks right now.</p>`}
@@ -656,9 +666,28 @@ export function renderSecurityMachineDetail(view = {}) {
 
 // ------------------------------------------------------------ controller --
 
+// The Security pages the controller draws; anything else falls back to Overview.
+export const SECURITY_PAGE_ROUTES = Object.freeze(["overview", "in-depth", "security-incidents"]);
+export const SECURITY_CLOSED_PAGE_SIZE = 50;
+const STATUS_PATH = "/api/v2/security/detection/status";
+const closedIncidentsPath = (page) => `/api/v2/security/incidents?state=closed&page=${page}&pageSize=${SECURITY_CLOSED_PAGE_SIZE}`;
+// The Incidents page's collapsed sections: loaded the first time each opens.
+const INCIDENT_FOLDS = Object.freeze({
+  "incidents-accepted": Object.freeze({ key: "accepted", path: "/api/v2/security/incidents?state=accepted&page=1&pageSize=200" }),
+  "incidents-closed": Object.freeze({ key: "closed", path: closedIncidentsPath(1) }),
+  "incidents-events": Object.freeze({ key: "events", path: "/api/v2/security/detection/events?days=7&page=1&pageSize=200" })
+});
+
+// A failed request keeps the last answer the server gave, marked unavailable,
+// so stale data stays under its banner rather than disappearing.
+function keepLast(next, previous) {
+  return next?.error && previous?.engine ? { ...previous, available: false, reason: next.reason } : next;
+}
+
 /**
- * deps: { setMarkup, toast, api, openModal, now?, document?, setInterval?,
- *         clearInterval? } (the last three default to the globals)
+ * deps: { setMarkup, toast, api, openModal, navigate?, now?, document?,
+ *         setInterval?, clearInterval? } (the last three default to the
+ *         globals; navigate(route) defaults to setting location.hash)
  * api(path, { method, body }) resolves the JSON body or throws an error with
  * `status` and `code`, like app-v5.js's api().
  */
@@ -673,8 +702,13 @@ export function createSecurityController(deps) {
     plan: null,
     holds: null,
     sections: {},
+    // The Incidents page: the pinned open list and detection status (also read
+    // for the Overview line), and the collapsed sections once opened.
+    incidents: { open: null, status: null, accepted: null, closed: null, closedPage: 0, events: null },
     expanded: new Set(),
     loadingPlan: null,
+    loadingIncidents: null,
+    loadingFolds: new Set(),
     detail: null,
     generation: 0,
     refreshedAt: 0
@@ -692,8 +726,27 @@ export function createSecurityController(deps) {
 
   function render() {
     if (!root) return;
-    const view = { plan: state.plan, holds: state.holds, sections: state.sections, expanded: state.expanded, now: now() };
-    deps.setMarkup(root, state.route === "in-depth" ? renderSecurityInDepth(view, state.section) : renderSecurityOverview(view));
+    const at = now();
+    const incidents = state.incidents;
+    if (state.route === "security-incidents") {
+      deps.setMarkup(root, renderSecurityIncidents({
+        open: incidents.open,
+        status: incidents.status,
+        accepted: incidents.accepted,
+        closed: incidents.closed,
+        events: incidents.events,
+        expanded: state.expanded,
+        now: at
+      }));
+      return;
+    }
+    const view = { plan: state.plan, holds: state.holds, sections: state.sections, expanded: state.expanded, now: at };
+    if (state.route === "in-depth") {
+      deps.setMarkup(root, renderSecurityInDepth(view, state.section));
+      return;
+    }
+    const incidentsLine = renderIncidentsOverviewLine({ open: incidents.open, status: incidents.status, now: at });
+    deps.setMarkup(root, renderSecurityOverview({ ...view, incidentsLine }));
   }
 
   async function read(path) {
@@ -707,11 +760,16 @@ export function createSecurityController(deps) {
   async function loadPlan() {
     if (state.loadingPlan) return state.loadingPlan;
     state.loadingPlan = (async () => {
-      const [plan, holds] = await Promise.all([read("/api/v2/security/plan"), read("/api/v2/security/holds")]);
-      // A failed request keeps the last answer the server gave, so stale data
-      // stays under its banner rather than disappearing.
-      state.plan = plan?.error && state.plan?.engine ? { ...state.plan, available: false, reason: plan.reason } : plan;
-      state.holds = holds?.error && state.holds?.engine ? { ...state.holds, available: false, reason: holds.reason } : holds;
+      const [plan, holds, open, status] = await Promise.all([
+        read("/api/v2/security/plan"),
+        read("/api/v2/security/holds"),
+        read(SECURITY_OPEN_INCIDENTS_PATH),
+        read(STATUS_PATH)
+      ]);
+      state.plan = keepLast(plan, state.plan);
+      state.holds = keepLast(holds, state.holds);
+      state.incidents.open = keepLast(open, state.incidents.open);
+      state.incidents.status = keepLast(status, state.incidents.status);
     })();
     try {
       await state.loadingPlan;
@@ -737,8 +795,71 @@ export function createSecurityController(deps) {
     if (state.route === "in-depth" && state.section === section) render();
   }
 
+  // The Incidents page polls only the open list and detection status; the
+  // collapsed sections keep what they loaded when opened.
+  async function loadIncidents() {
+    if (state.loadingIncidents) return state.loadingIncidents;
+    state.loadingIncidents = (async () => {
+      const [open, status] = await Promise.all([read(SECURITY_OPEN_INCIDENTS_PATH), read(STATUS_PATH)]);
+      state.incidents.open = keepLast(open, state.incidents.open);
+      state.incidents.status = keepLast(status, state.incidents.status);
+    })();
+    try {
+      await state.loadingIncidents;
+    } finally {
+      state.loadingIncidents = null;
+    }
+    if (state.route === "security-incidents") render();
+    refreshDetail();
+  }
+
+  async function loadFold(id) {
+    const fold = INCIDENT_FOLDS[id];
+    if (!fold || state.incidents[fold.key]?.engine || state.loadingFolds.has(id)) return;
+    state.loadingFolds.add(id);
+    let result;
+    try {
+      result = await read(fold.path);
+    } finally {
+      state.loadingFolds.delete(id);
+    }
+    state.incidents[fold.key] = result;
+    if (fold.key === "closed") state.incidents.closedPage = 1;
+    if (state.route === "security-incidents") render();
+  }
+
+  // Closed → Show more: the next page of 50, appended in the engine's order.
+  async function loadMoreClosed() {
+    const shown = engineOf(state.incidents.closed);
+    if (!shown || !Array.isArray(shown.items) || state.loadingFolds.has("closed-more")) return;
+    const page = state.incidents.closedPage + 1;
+    state.loadingFolds.add("closed-more");
+    let result;
+    try {
+      result = await read(closedIncidentsPath(page));
+    } finally {
+      state.loadingFolds.delete("closed-more");
+    }
+    const next = engineOf(result);
+    const current = engineOf(state.incidents.closed);
+    if (!next || !Array.isArray(next.items) || !current || !Array.isArray(current.items)) {
+      deps.toast("Helmsman couldn't load more closed incidents. Try again in a moment.", "danger");
+      return;
+    }
+    // An incident that closed meanwhile shifts the pages: never list one twice.
+    const seen = new Set(current.items.map((incident) => incident?.id));
+    const added = next.items.filter((incident) => !seen.has(incident?.id));
+    state.incidents.closed = { ...result, engine: { ...next, items: [...current.items, ...added] } };
+    state.incidents.closedPage = page;
+    if (state.route === "security-incidents") render();
+  }
+
   function refresh() {
     state.refreshedAt = now();
+    if (state.route === "security-incidents") {
+      void loadIncidents();
+      return;
+    }
     void loadPlan();
     if (state.route === "in-depth") void loadSection(state.section);
   }
@@ -766,7 +887,14 @@ export function createSecurityController(deps) {
     const detail = state.detail;
     if (!detail) return;
     let inner;
-    if (detail.type === "item") {
+    if (detail.type === "incident") {
+      inner = renderIncidentDetail({
+        detail: detail.response,
+        item: detail.item,
+        status: state.incidents.status,
+        now: now()
+      });
+    } else if (detail.type === "item") {
       inner = renderSecurityItemDetail({
         item: detail.item,
         mark: marksOf() && Object.hasOwn(marksOf(), detail.item?.id ?? "") ? marksOf()[detail.item.id] : null,
@@ -812,6 +940,12 @@ export function createSecurityController(deps) {
       if (detail && !modalSection()) state.detail = null;
       return;
     }
+    if (detail.type === "incident") {
+      detail.item = listedIncidents().find((incident) => incident?.id === detail.id) || detail.item;
+      renderDetail();
+      void loadIncidentDetail({ refresh: true });
+      return;
+    }
     if (detail.type === "item") {
       const current = planItems().find((item) => item?.id === detail.item?.id);
       if (current) {
@@ -845,6 +979,43 @@ export function createSecurityController(deps) {
     state.detail = { type: "item", item, page: 1, response: null, busy: false, gone: false };
     renderDetail({ open: true });
     void loadItemFindings();
+  }
+
+  function listedIncidents() {
+    const { open, accepted, closed } = state.incidents;
+    return [open, accepted, closed].flatMap((response) => list(engineOf(response)?.items));
+  }
+
+  // refresh: a poll's re-read of an open detail keeps what it showed if the
+  // read fails; a fresh open starts from "Loading".
+  async function loadIncidentDetail({ refresh: polling = false } = {}) {
+    const detail = state.detail;
+    if (!detail || detail.type !== "incident") return;
+    const generation = ++state.generation;
+    if (!polling) {
+      detail.response = null;
+      renderDetail();
+    }
+    const result = await read(`/api/v2/security/incidents/${encodeURIComponent(detail.id)}`);
+    if (state.detail !== detail || generation !== state.generation) return;
+    detail.response = polling ? keepLast(result, detail.response) : result;
+    renderDetail();
+  }
+
+  function openIncident(id) {
+    const item = listedIncidents().find((incident) => incident?.id === id);
+    if (!item) {
+      deps.toast("That incident is no longer listed.", "danger");
+      return;
+    }
+    state.detail = { type: "incident", id, item, response: null };
+    renderDetail({ open: true });
+    void loadIncidentDetail();
+  }
+
+  function navigate(route) {
+    if (typeof deps.navigate === "function") deps.navigate(route);
+    else if (globalThis.location) globalThis.location.hash = `#/${route}`;
   }
 
   function machineFindingsPath(detail) {
@@ -930,6 +1101,9 @@ export function createSecurityController(deps) {
     if (!target) return;
     const action = target.dataset.securityAction;
     if (action === "open-item") openItem(target.dataset.securityItem);
+    else if (action === "open-incident") openIncident(target.dataset.securityIncident);
+    else if (action === "incidents-more") void loadMoreClosed();
+    else if (action === "go-incidents") navigate("security-incidents");
     else if (action === "open-machine") void openMachine(target.dataset.securityMachine);
     else if (action === "in-depth-section") {
       const section = target.dataset.securitySectionId;
@@ -971,6 +1145,7 @@ export function createSecurityController(deps) {
     if (!root?.contains?.(details) || !details?.dataset?.securitySection) return;
     if (details.open) state.expanded.add(details.dataset.securitySection);
     else state.expanded.delete(details.dataset.securitySection);
+    if (details.open && Object.hasOwn(INCIDENT_FOLDS, details.dataset.securitySection)) void loadFold(details.dataset.securitySection);
   }
 
   function onVisibility() {
@@ -989,7 +1164,7 @@ export function createSecurityController(deps) {
     },
     mount(element, route = "overview") {
       const firstMount = !root && !clickListener;
-      const nextRoute = route === "in-depth" ? "in-depth" : "overview";
+      const nextRoute = SECURITY_PAGE_ROUTES.includes(route) ? route : "overview";
       // A repaint that only replaced the page element reuses the data just
       // loaded; a route change or older data loads again.
       const reload = firstMount || nextRoute !== state.route || now() - state.refreshedAt > 15_000;
