@@ -405,7 +405,15 @@ function fakeEnvironment({ api, visibilityState = "visible" } = {}) {
   const modal = { element: null, opened: 0 };
   const root = { markup: "", contains: () => true };
   const controller = createSecurityController({
-    setMarkup: (element, markup) => { element.markup = markup; },
+    setMarkup: (element, markup) => {
+      element.markup = markup;
+      // As browsers do: parsing `<details open>` fires a toggle event for it
+      // on every repaint, queued after the markup is set.
+      if (element !== root) return;
+      for (const [, section] of markup.matchAll(/<details[^>]*data-security-section="([^"]+)"[^>]*\sopen[\s>]/gu)) {
+        setTimeout(() => dispatch("toggle", { open: true, dataset: { securitySection: section } }), 0);
+      }
+    },
     toast: (message, tone) => toasts.push({ message, tone }),
     api,
     openModal: (markup) => {
@@ -789,7 +797,7 @@ test("collapsed sections load only when opened, again on every open and poll; Cl
   assert.match(environment.root.markup, /No low-priority events in the last 7 days\./u);
 
   // A poll re-reads the open list, status and every expanded fold; Closed
-  // starts again at page 1.
+  // re-reads every page shown so far and keeps them.
   const before = calls.length;
   [...environment.timers.values()][0].callback();
   await flush();
@@ -798,9 +806,17 @@ test("collapsed sections load only when opened, again on every open and poll; Cl
     STATUS_PATH,
     "/api/v2/security/incidents?state=accepted&page=1&pageSize=200",
     "/api/v2/security/incidents?state=closed&page=1&pageSize=50",
+    "/api/v2/security/incidents?state=closed&page=2&pageSize=50",
     "/api/v2/security/detection/events?days=7&page=1&pageSize=200"
   ].sort());
-  assert.equal((environment.root.markup.match(/data-security-action="open-incident"/gu) || []).length, 51, "Closed is back to its first page");
+  assert.equal((environment.root.markup.match(/data-security-action="open-incident"/gu) || []).length, 71, "a poll keeps every Closed page shown");
+  assert.doesNotMatch(environment.root.markup, /data-security-action="incidents-more"/u);
+
+  // Closing and opening Closed again starts it at page 1.
+  environment.toggle("incidents-closed", false);
+  environment.toggle("incidents-closed", true);
+  await flush();
+  assert.equal((environment.root.markup.match(/data-security-action="open-incident"/gu) || []).length, 51, "a fresh open starts at page 1");
   assert.match(environment.root.markup, /data-security-action="incidents-more"/u);
 
   // A failed fold re-read keeps the old data, under the outage banner.
@@ -907,4 +923,76 @@ test("the overview keeps its incidents line when the plan has no engine data or 
   const never = renderSecurityOverview({ plan: plan({ computedAt: null }), incidentsLine, now: NOW });
   assert.match(never, /data-test-line/u, "plan never computed");
   assert.match(never, /The engine hasn't built a plan yet/u);
+});
+
+test("repaints of open sections don't re-read them, and Show more survives the next repaint", async () => {
+  const closedPage = (page) => incidentList(
+    Array.from({ length: page === 3 ? 10 : 50 }, (_, index) => incident(100 + (page - 1) * 50 + index, { state: "closed", closedAt: NOW - MINUTE, closeReason: "quiet" })),
+    110, page, 50
+  );
+  const closedPath = (page) => `/api/v2/security/incidents?state=closed&page=${page}&pageSize=50`;
+  const { api, calls } = routingApi([
+    [isGet(OPEN_PATH), () => incidentList([])],
+    [isGet(STATUS_PATH), () => detectionStatus()],
+    [isGet(closedPath(1)), () => closedPage(1)],
+    [isGet(closedPath(2)), () => closedPage(2)],
+    [isGet(closedPath(3)), () => closedPage(3)],
+    [isGet("/api/v2/security/detection/events?days=7&page=1&pageSize=200"), () => fresh({ items: [], page: 1, pageSize: 200, total: 0 })]
+  ]);
+  const environment = fakeEnvironment({ api });
+  environment.controller.mount(environment.root, "security-incidents");
+  await flush();
+  environment.toggle("incidents-closed", true);
+  environment.toggle("incidents-events", true);
+  await flush(30);
+  assert.equal(reads(calls, closedPath(1)), 1, "the open itself reads once; repaints don't");
+  assert.equal(reads(calls, "/api/v2/security/detection/events?days=7&page=1&pageSize=200"), 1);
+
+  environment.click({ securityAction: "incidents-more" });
+  await flush(30);
+  const rowsShown = () => (environment.root.markup.match(/data-security-action="open-incident"/gu) || []).length;
+  assert.equal(rowsShown(), 100, "Show more's rows survive the repaints after it");
+  assert.equal(reads(calls, closedPath(1)), 1);
+  assert.equal(reads(calls, closedPath(2)), 1);
+
+  // A poll reads each shown page once, in order, and keeps them all.
+  const before = calls.length;
+  [...environment.timers.values()][0].callback();
+  await flush(30);
+  const polled = calls.slice(before).map(({ path }) => path);
+  assert.deepEqual(polled.filter((path) => path.includes("state=closed")), [closedPath(1), closedPath(2)]);
+  assert.equal(polled.filter((path) => path.includes("detection/events")).length, 1);
+  assert.equal(rowsShown(), 100, "a poll never shrinks Closed");
+  assert.match(environment.root.markup, /data-security-action="incidents-more"/u);
+  environment.controller.unmount();
+});
+
+test("a poll whose later Closed page fails keeps the whole current list", async () => {
+  let pageTwoDown = false;
+  const closedPage = (page) => incidentList(
+    Array.from({ length: 50 }, (_, index) => incident(100 + (page - 1) * 50 + index, { state: "closed", closedAt: NOW - MINUTE, closeReason: "quiet" })),
+    150, page, 50
+  );
+  const closedPath = (page) => `/api/v2/security/incidents?state=closed&page=${page}&pageSize=50`;
+  const { api } = routingApi([
+    [isGet(OPEN_PATH), () => incidentList([])],
+    [isGet(STATUS_PATH), () => detectionStatus()],
+    [isGet(closedPath(1)), () => closedPage(1)],
+    [isGet(closedPath(2)), () => { if (pageTwoDown) throw apiError(502, "UNREACHABLE", "down"); return closedPage(2); }]
+  ]);
+  const environment = fakeEnvironment({ api });
+  environment.controller.mount(environment.root, "security-incidents");
+  await flush();
+  environment.toggle("incidents-closed", true);
+  await flush(20);
+  environment.click({ securityAction: "incidents-more" });
+  await flush(20);
+  const rowsShown = () => (environment.root.markup.match(/data-security-action="open-incident"/gu) || []).length;
+  assert.equal(rowsShown(), 100);
+  pageTwoDown = true;
+  [...environment.timers.values()][0].callback();
+  await flush(20);
+  assert.equal(rowsShown(), 100, "the list isn't replaced by page 1 alone");
+  assert.match(environment.root.markup, /Security engine not reporting since/u, "and it's marked as not current");
+  environment.controller.unmount();
 });

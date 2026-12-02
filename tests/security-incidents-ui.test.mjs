@@ -508,6 +508,16 @@ test("low-priority events grouped by day; file changes as N file changes on <mac
   assert.equal(headings.length, 2, "two days");
   assert.ok(page.indexOf("failed login for root") < page.indexOf("12 file changes") && page.indexOf("12 file changes") < page.indexOf(headings[1]), "day one's events, then day two");
   assert.ok(page.indexOf(headings[1]) < page.indexOf("sudo by admin"));
+
+  const timeless = plain(renderSecurityIncidents({
+    open: list([]),
+    status: status(),
+    events: response({ items: [{ id: "e3", at: null, kind: "sudo", assetKey: "a", assetName: "docker-apps", summary: "sudo by admin" }], page: 1, pageSize: 200, total: 1 }),
+    expanded: new Set(["incidents-events"]),
+    now: NOW
+  }));
+  assert.match(timeless, /Time unknown · docker-apps sudo by admin/u);
+  assert.doesNotMatch(timeless, /an unknown time docker-apps/u);
 });
 
 test("every engine string is escaped", () => {

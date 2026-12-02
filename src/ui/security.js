@@ -803,7 +803,7 @@ export function createSecurityController(deps) {
   async function loadIncidents() {
     if (state.loadingIncidents) return state.loadingIncidents;
     state.loadingIncidents = (async () => {
-      const folds = [...state.expanded].filter((id) => Object.hasOwn(INCIDENT_FOLDS, id)).map((id) => loadFold(id));
+      const folds = [...state.expanded].filter((id) => Object.hasOwn(INCIDENT_FOLDS, id)).map((id) => loadFold(id, { poll: true }));
       const [open, status] = await Promise.all([read(SECURITY_OPEN_INCIDENTS_PATH), read(STATUS_PATH)]);
       state.incidents.open = keepLast(open, state.incidents.open);
       state.incidents.status = keepLast(status, state.incidents.status);
@@ -820,26 +820,55 @@ export function createSecurityController(deps) {
 
   // Every open and every poll reads the section again. The old answer stays
   // on screen while the read runs; a failed read keeps it, marked unavailable,
-  // under the outage banner. A good Closed read starts again at page 1.
-  async function loadFold(id) {
+  // under the outage banner. Opening Closed starts again at page 1; a poll
+  // re-reads every page shown so far and replaces the list only if all answer.
+  async function loadFold(id, { poll = false } = {}) {
     const fold = INCIDENT_FOLDS[id];
     if (!fold || state.loadingFolds.has(id)) return;
+    if (fold.key === "closed" && state.loadingFolds.has("closed-more")) return;
     state.loadingFolds.add(id);
     let result;
+    let pages = 1;
     try {
-      result = await read(fold.path);
+      if (fold.key === "closed" && poll && state.incidents.closedPage > 1) {
+        pages = state.incidents.closedPage;
+        result = await readClosedPages(pages);
+      } else {
+        result = await read(fold.path);
+      }
     } finally {
       state.loadingFolds.delete(id);
     }
     state.incidents[fold.key] = keepLast(result, state.incidents[fold.key]);
-    if (fold.key === "closed" && !result?.error) state.incidents.closedPage = 1;
+    if (fold.key === "closed" && !result?.error) state.incidents.closedPage = pages;
     if (state.route === "security-incidents") render();
+  }
+
+  // Closed pages 1..pages, one after another, never listing an incident twice.
+  // Any failed page fails the whole read.
+  async function readClosedPages(pages) {
+    let combined = null;
+    for (let page = 1; page <= pages; page += 1) {
+      const result = await read(closedIncidentsPath(page));
+      const next = engineOf(result);
+      if (result?.error || result?.available === false || !next || !Array.isArray(next.items)) {
+        return result?.error ? result : { ...result, error: "Helmsman couldn't read every closed page." };
+      }
+      if (!combined) {
+        combined = { ...result, engine: { ...next, items: [...next.items] } };
+        continue;
+      }
+      const seen = new Set(combined.engine.items.map((incident) => incident?.id));
+      combined.engine.items.push(...next.items.filter((incident) => !seen.has(incident?.id)));
+      combined.engine.total = next.total;
+    }
+    return combined;
   }
 
   // Closed → Show more: the next page of 50, appended in the engine's order.
   async function loadMoreClosed() {
     const shown = engineOf(state.incidents.closed);
-    if (!shown || !Array.isArray(shown.items) || state.loadingFolds.has("closed-more")) return;
+    if (!shown || !Array.isArray(shown.items) || state.loadingFolds.has("closed-more") || state.loadingFolds.has("incidents-closed")) return;
     const page = state.incidents.closedPage + 1;
     state.loadingFolds.add("closed-more");
     let result;
@@ -1153,9 +1182,13 @@ export function createSecurityController(deps) {
   function onToggle(event) {
     const details = event.target;
     if (!root?.contains?.(details) || !details?.dataset?.securitySection) return;
-    if (details.open) state.expanded.add(details.dataset.securitySection);
-    else state.expanded.delete(details.dataset.securitySection);
-    if (details.open && Object.hasOwn(INCIDENT_FOLDS, details.dataset.securitySection)) void loadFold(details.dataset.securitySection);
+    const id = details.dataset.securitySection;
+    // Browsers fire toggle for every `<details open>` each repaint builds:
+    // only a real closed→open change reads the section.
+    const wasOpen = state.expanded.has(id);
+    if (details.open) state.expanded.add(id);
+    else state.expanded.delete(id);
+    if (details.open && !wasOpen && Object.hasOwn(INCIDENT_FOLDS, id)) void loadFold(id);
   }
 
   function onVisibility() {

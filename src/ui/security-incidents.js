@@ -304,7 +304,8 @@ function eventsBody(engine, now) {
       const words = count === null ? "File changes" : `${count} ${count === 1 ? "file change" : "file changes"}`;
       return `<li class="sec-row"><div><strong>${escapeHtml(`${words} on ${text(event.assetName, text(event.assetKey, "an unknown machine"))}`)}</strong></div></li>`;
     }
-    return `<li class="sec-row"><div><strong>${escapeHtml(securityClock(event?.at, now))} ${escapeHtml(text(event?.assetName, "unknown machine"))}</strong><span>${escapeHtml(text(event?.summary, "no summary"))}</span></div></li>`;
+    const when = securityTime(event?.at) === null ? "Time unknown ·" : securityClock(event.at, now);
+    return `<li class="sec-row"><div><strong>${escapeHtml(when)} ${escapeHtml(text(event?.assetName, "unknown machine"))}</strong><span>${escapeHtml(text(event?.summary, "no summary"))}</span></div></li>`;
   };
   const cut = cutNote(engine);
   return `${cut ? `<p class="sec-muted">${escapeHtml(cut)}</p>` : ""}${[...groups].map(([key, events]) => `<h4 class="sec-subhead">${escapeHtml(dayHeading(key))}</h4><ul class="sec-list">${events.map((event) => row(event, now)).join("")}</ul>`).join("")}`;
