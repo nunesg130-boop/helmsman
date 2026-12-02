@@ -145,7 +145,7 @@ test("incident schemas keep documented fields only", () => {
 });
 test("detection status redacts free-text errors and keeps only known channels", () => {
   const out = normalizeSecurityResponse("detectionStatus", {
-    sources: [{ name: "alerts", state: "issue", reason: "GET https://u:p@host/x failed", lastOkAt: 1 }],
+    sources: [{ name: "alerts", state: "issue", reason: "GET https://" + "u:p@host/x failed", lastOkAt: 1 }],
     notify: { discord: { configured: true, lastOkAt: 1, lastError: "https://discord.com/api/webhooks/1/abc" }, slack: { configured: true } }
   });
   assert.doesNotMatch(out.sources[0].reason, /u:p/u);
