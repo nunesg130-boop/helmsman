@@ -805,3 +805,139 @@ test("plan responses say whether security alerts are off", async () => {
     await stop(context);
   }
 });
+
+const INCIDENT_UUID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+test("incident and detection routes require a session and refuse non-GET", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const paths = [
+      "/api/v2/security/incidents?state=open&page=1&pageSize=200",
+      `/api/v2/security/incidents/${INCIDENT_UUID}`,
+      "/api/v2/security/detection/status",
+      "/api/v2/security/detection/events?days=7&page=1&pageSize=50"
+    ];
+    for (const pathname of paths) {
+      const anonymous = await request(context.port, pathname, { origin: context.origin });
+      assert.equal(anonymous.status, 401, `${pathname}: ${JSON.stringify(anonymous.json)}`);
+      assert.equal(Object.hasOwn(anonymous.json, "engine"), false);
+      const posted = await request(context.port, pathname, { method: "POST", ...authentication, body: {} });
+      assert.equal(posted.status, 405, `${pathname}: ${JSON.stringify(posted.json)}`);
+      assert.equal(posted.json.code, "METHOD_NOT_ALLOWED");
+    }
+    assert.equal(context.reads.length, 0);
+    const listed = await get(context, authentication, paths[0]);
+    assert.equal(listed.status, 200, JSON.stringify(listed.json));
+    const detail = await get(context, authentication, paths[1]);
+    assert.equal(detail.status, 200, JSON.stringify(detail.json));
+    assert.deepEqual(context.reads.map((entry) => [entry.routeId, entry.parameters]), [
+      ["incidents", { state: "open", page: "1", pageSize: "200" }],
+      ["incident", { id: INCIDENT_UUID }]
+    ]);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("an unknown subpath under incidents or detection is 404", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    for (const pathname of [
+      "/api/v2/security/detection/other",
+      "/api/v2/security/detection",
+      "/api/v2/security/incidents/x/y",
+      `/api/v2/security/incidents/${INCIDENT_UUID}/extra`,
+      "/api/v2/security/incidents/"
+    ]) {
+      const response = await get(context, authentication, pathname);
+      assert.equal(response.status, 404, `${pathname}: ${JSON.stringify(response.json)}`);
+    }
+    assert.equal(context.reads.length, 0);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("the open-incidents read and detection status stay cached past browsing eviction", async () => {
+  let reachable = true;
+  const context = await start({
+    securityCacheTtlMs: 0,
+    read: (input) => {
+      if (!reachable) throw new SecurityError(502, "UNREACHABLE", "The security engine could not be reached.");
+      return { route: input.routeId, parameters: input.parameters };
+    }
+  });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const open = await get(context, authentication, "/api/v2/security/incidents?state=open&page=1&pageSize=200");
+    const status = await get(context, authentication, "/api/v2/security/detection/status");
+    const other = await get(context, authentication, "/api/v2/security/incidents?state=closed&page=1&pageSize=200");
+    assert.equal(open.json.available, true);
+    assert.equal(status.json.available, true);
+    assert.equal(other.json.available, true);
+    // Browsing: more than the 256 ordinary entries.
+    for (let index = 0; index < 270; index += 1) {
+      const id = `0a1b2c3d-4e5f-4a6b-8c7d-${String(index).padStart(12, "0")}`;
+      const response = await get(context, authentication, `/api/v2/security/incidents/${id}`);
+      assert.equal(response.json.available, true);
+    }
+    reachable = false;
+    const openStale = await get(context, authentication, "/api/v2/security/incidents?state=open&page=1&pageSize=200");
+    const statusStale = await get(context, authentication, "/api/v2/security/detection/status");
+    const otherStale = await get(context, authentication, "/api/v2/security/incidents?state=closed&page=1&pageSize=200");
+    for (const [stale, good] of [[openStale, open], [statusStale, status]]) {
+      assert.equal(stale.json.available, false);
+      assert.equal(stale.json.reason, "UNREACHABLE");
+      assert.deepEqual(stale.json.engine, good.json.engine);
+      assert.equal(stale.json.lastGoodAt, good.json.fetchedAt);
+    }
+    // A non-open incident list is ordinary browsing and was evicted.
+    assert.equal(otherStale.json.available, false);
+    assert.equal(otherStale.json.engine, null);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("readSecurityRoute serves the open-incident list and detection status", async () => {
+  const context = await start({ read: (input) => ({ route: input.routeId }) });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const incidents = await context.controlPlane.readSecurityRoute("incidents", { state: "open", page: 1, pageSize: 200 });
+    assert.equal(incidents.available, true);
+    assert.deepEqual(incidents.engine, { route: "incidents" });
+    const detection = await context.controlPlane.readSecurityRoute("detectionStatus");
+    assert.equal(detection.available, true);
+    assert.deepEqual(detection.engine, { route: "detectionStatus" });
+  } finally {
+    await stop(context);
+  }
+});
+
+test("an upstream 404 for an incident detail comes back as UPSTREAM_ERROR with upstreamStatus 404", async () => {
+  const context = await start({
+    read: () => {
+      const error = new SecurityError(502, "UPSTREAM_ERROR", "The security engine answered 404.");
+      error.upstreamStatus = 404;
+      throw error;
+    }
+  });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const response = await get(context, authentication, `/api/v2/security/incidents/${INCIDENT_UUID}`);
+    assert.equal(response.status, 200, JSON.stringify(response.json));
+    assert.equal(response.json.available, false);
+    assert.equal(response.json.reason, "UPSTREAM_ERROR");
+    assert.equal(response.json.upstreamStatus, 404);
+    assert.equal(response.json.engine, null);
+  } finally {
+    await stop(context);
+  }
+});

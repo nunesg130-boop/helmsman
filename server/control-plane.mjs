@@ -4270,6 +4270,8 @@ export async function createControlPlane(options) {
       : { reason };
   }
 
+  const SECURITY_OPEN_INCIDENTS_ENGINE_PATH = "/api/v1/incidents?state=open&page=1&pageSize=200";
+
   const securityCache = createSecurityCache({ ttlMs: securityCacheTtlMs, describeFailure: describeSecurityFailure });
 
   const SECURITY_IN_DEPTH_SECTIONS = Object.freeze({
@@ -4286,6 +4288,11 @@ export async function createControlPlane(options) {
   function securityBrowserRoute(pathname) {
     if (pathname === "/api/v2/security/plan") return { routeId: "plan", pathParameters: {} };
     if (pathname === "/api/v2/security/holds") return { routeId: "holds", pathParameters: {} };
+    if (pathname === "/api/v2/security/incidents") return { routeId: "incidents", pathParameters: {} };
+    const incident = pathname.match(/^\/api\/v2\/security\/incidents\/([^/]+)$/u);
+    if (incident) return { routeId: "incident", pathParameters: { id: incident[1] } };
+    if (pathname === "/api/v2/security/detection/status") return { routeId: "detectionStatus", pathParameters: {} };
+    if (pathname === "/api/v2/security/detection/events") return { routeId: "detectionEvents", pathParameters: {} };
     const planItem = pathname.match(/^\/api\/v2\/security\/plan\/([^/]+)$/u);
     if (planItem) return { routeId: "planItem", pathParameters: { id: planItem[1] } };
     const section = pathname.match(/^\/api\/v2\/security\/in-depth\/([a-z]+)$/u);
@@ -4369,7 +4376,13 @@ export async function createControlPlane(options) {
   // failure; see createSecurityCache.
   function loadSecurityRoute(state, service, authorized, parameters) {
     const key = `${service.id}:${service.targetRevision}:${authorized.routeId}:${authorized.path}`;
-    const pinned = authorized.routeId === "plan" || authorized.routeId === "holds";
+    // The plan, holds, detection status and the open-incident list are kept
+    // apart from browsing so the Security tab and Helmy always have a last
+    // good copy; other incident pages and details are ordinary entries.
+    const pinned = authorized.routeId === "plan"
+      || authorized.routeId === "holds"
+      || authorized.routeId === "detectionStatus"
+      || (authorized.routeId === "incidents" && authorized.path === SECURITY_OPEN_INCIDENTS_ENGINE_PATH);
     return securityCache.get(key, async () => {
       const startedAt = Date.now();
       try {
