@@ -1,6 +1,6 @@
 # Helmsman Security: Incidents section: design
 
-Date: 2026-12-01. Status: draft for owner review.
+Date: 2026-12-01. Status: approved, built in v1.23.0.
 Repo: `helmsman` (this build). Release: **v1.23.0** (current `main` is v1.22.0).
 Engine side: `helmsman-security` PR #22 (merged, live). Engine references: `docs/superpowers/specs/2026-12-01-security-phase3-design.md` §5.5 and §5.2–5.4, `docs/detection.md`, and the Security tab design `docs/superpowers/specs/2026-11-30-security-tab-design.md` (all in `helmsman-security`; the tab design is also in this repo).
 
