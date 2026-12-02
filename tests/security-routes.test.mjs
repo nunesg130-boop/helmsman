@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   SECURITY_ROUTE_IDS,
   SECURITY_RESPONSE_LIMITS,
+  INCIDENT_ID,
   authorizeSecurityRoute,
   normalizeSecurityResponse
 } from "../server/security.mjs";
@@ -51,7 +52,8 @@ function planItem(overrides = {}) {
 test("the route table lists exactly the engine's read-only routes", () => {
   assert.deepEqual([...SECURITY_ROUTE_IDS], [
     "health", "plan", "planItem", "holds", "posture", "assets",
-    "asset", "issues", "unknowns", "exposure", "images", "vulnerabilities"
+    "asset", "issues", "unknowns", "exposure", "images", "vulnerabilities",
+    "incidents", "incident", "detectionStatus", "detectionEvents"
   ]);
   assert.ok(Object.isFrozen(SECURITY_ROUTE_IDS));
 });
@@ -349,4 +351,78 @@ test("every route has a normaliser that drops unknown top-level fields", () => {
   const detail = normalizeSecurityResponse("planItem", { item: planItem({ extra: 1 }), findings: { items: [], page: 1, pageSize: 50, total: 0 } });
   assert.deepEqual(detail.item, planItem());
   assert.deepEqual(detail.findings, { items: [], page: 1, pageSize: 50, total: 0 });
+});
+
+test("incidents route builds fixed paths and refuses anything else", () => {
+  assert.equal(authorizeSecurityRoute("incidents", "GET", {}).path, "/api/v1/incidents");
+  assert.equal(authorizeSecurityRoute("incidents", "GET", { state: "open", page: 1, pageSize: 200 }).path,
+    "/api/v1/incidents?state=open&page=1&pageSize=200");
+  assert.equal(authorizeSecurityRoute("incidents", "GET", { pageSize: 5, page: 2, state: "closed" }).path,
+    "/api/v1/incidents?state=closed&page=2&pageSize=5");
+  for (const bad of [{ state: "all" }, { state: 1 }, { pageSize: 201 }, { page: 0 }, { since: "1" }]) {
+    rejectsWithCode(() => authorizeSecurityRoute("incidents", "GET", bad), "INVALID_PARAMETERS");
+  }
+});
+
+test("incident route accepts only a lower-case UUID", () => {
+  const id = "0b8f6c1e-3c2a-4d1b-9e2f-0123456789ab";
+  assert.ok(INCIDENT_ID.test(id));
+  assert.equal(authorizeSecurityRoute("incident", "GET", { id }).path, `/api/v1/incidents/${id}`);
+  for (const bad of ["..", ".", id.toUpperCase(), `${id}/x`, "", "a".repeat(36), undefined, 7]) {
+    rejectsWithCode(() => authorizeSecurityRoute("incident", "GET", { id: bad }), "INVALID_PARAMETERS");
+  }
+  rejectsWithCode(() => authorizeSecurityRoute("incident", "GET", { id, page: 1 }), "INVALID_PARAMETERS");
+});
+
+test("detection routes", () => {
+  assert.equal(authorizeSecurityRoute("detectionStatus", "GET", {}).path, "/api/v1/detection/status");
+  rejectsWithCode(() => authorizeSecurityRoute("detectionStatus", "GET", { x: "1" }), "INVALID_PARAMETERS");
+  assert.equal(authorizeSecurityRoute("detectionEvents", "GET", { days: 7, page: 1, pageSize: 100 }).path,
+    "/api/v1/detection/events?days=7&page=1&pageSize=100");
+  assert.equal(authorizeSecurityRoute("detectionEvents", "GET", {}).path, "/api/v1/detection/events");
+  for (const days of [0, 8, "x"]) rejectsWithCode(() => authorizeSecurityRoute("detectionEvents", "GET", { days }), "INVALID_PARAMETERS");
+  rejectsWithCode(() => authorizeSecurityRoute("detectionEvents", "GET", { state: "open" }), "INVALID_PARAMETERS");
+  rejectsWithCode(() => authorizeSecurityRoute("incidents", "POST", {}), "METHOD_NOT_ALLOWED");
+});
+
+test("incident schemas keep documented fields only", () => {
+  const out = normalizeSecurityResponse("incident", { id: "x", kind: "login_burst", title: "Many failed logins", secret: "s",
+    assets: [{ assetKey: "k", assetName: "n", ip: "1.2.3.4" }], ping: "yes", wayKey: "w",
+    timeline: [{ at: 1, kind: "auth_fail", assetName: "n", summary: "failed login", raw: "log" }] });
+  assert.equal(out.secret, undefined); assert.equal(out.assets[0].ip, undefined);
+  assert.equal(out.ping, null); assert.equal(out.timeline[0].raw, undefined);
+  assert.equal(out.wayKey, "w");
+  const list = normalizeSecurityResponse("incidents", { items: [{ id: "x", state: "open", ping: true, extra: 1 }], page: 1, pageSize: 200, total: 1 });
+  assert.equal(list.items[0].ping, true); assert.equal(list.items[0].extra, undefined); assert.equal(list.total, 1);
+});
+
+test("detection status redacts free-text errors and keeps only known channels", () => {
+  const out = normalizeSecurityResponse("detectionStatus", {
+    sources: [{ name: "alerts", state: "issue", reason: "GET https://u:p@host/x failed", lastOkAt: 1, extra: 1 }],
+    probes: [{ name: "dns.answers", state: "ok", reason: "passing", lastOkAt: 2 }],
+    wireguard: { state: "ok", reason: null, peers: [{ key: "abcd", lastHandshakeAgoS: 12, endpoint: "1.2.3.4:5" }], lastOkAt: 3 },
+    router: { state: "unknown", reason: "r" }, routerVpn: { state: "unknown", reason: "v" },
+    notify: { discord: { configured: true, lastOkAt: 1, lastError: "https://discord.com/api/webhooks/123456789012345678/Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0fGh3iJk6lMn9oPq2rSt5uVw8x" }, slack: { configured: true }, homeAssistant: { configured: false, lastOkAt: null, lastError: null } }
+  });
+  assert.doesNotMatch(out.sources[0].reason, /u:p/u);
+  assert.doesNotMatch(out.notify.discord.lastError, /Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0fGh3iJk6lMn9oPq2rSt5uVw8x/u);
+  assert.equal(out.notify.slack, undefined);
+  assert.equal(out.notify.homeAssistant.configured, false);
+  assert.equal(out.sources[0].extra, undefined);
+  assert.equal(out.probes[0].name, "dns.answers");
+  assert.deepEqual(out.wireguard.peers, [{ key: "abcd", lastHandshakeAgoS: 12 }]);
+  assert.equal(out.router.reason, "r"); assert.equal(out.routerVpn.state, "unknown");
+});
+
+test("detection events keep item and file-change fields and are capped", () => {
+  const out = normalizeSecurityResponse("detectionEvents", {
+    items: [{ id: "e1", at: 1, kind: "auth_fail", assetKey: "k", assetName: "n", summary: "s", detail: "x" },
+      { kind: "file_change", assetKey: "k", assetName: "n", day: "2026-12-01", count: 4 }],
+    page: 1, pageSize: 50, total: 2
+  });
+  assert.equal(out.items[0].detail, undefined);
+  assert.equal(out.items[1].day, "2026-12-01"); assert.equal(out.items[1].count, 4);
+  const many = Array.from({ length: 600 }, (_, i) => ({ id: String(i), kind: "auth_fail" }));
+  assert.equal(normalizeSecurityResponse("detectionEvents", { items: many }).items.length, 500);
+  assert.equal(normalizeSecurityResponse("incidents", { items: many }).items.length, 500);
 });
