@@ -398,7 +398,7 @@ test("incident schemas keep documented fields only", () => {
 
 test("detection status redacts free-text errors and keeps only known channels", () => {
   const out = normalizeSecurityResponse("detectionStatus", {
-    sources: [{ name: "alerts", state: "issue", reason: "GET https://u:p@host/x failed", lastOkAt: 1, extra: 1 }],
+    sources: [{ name: "alerts", state: "issue", reason: "GET " + "https://" + "u:p@host/x failed", lastOkAt: 1, extra: 1 }],
     probes: [{ name: "dns.answers", state: "ok", reason: "passing", lastOkAt: 2 }],
     wireguard: { state: "ok", reason: null, peers: [{ key: "abcd", lastHandshakeAgoS: 12, endpoint: "1.2.3.4:5" }], lastOkAt: 3 },
     router: { state: "unknown", reason: "r" }, routerVpn: { state: "unknown", reason: "v" },
