@@ -24,7 +24,7 @@ named [Helmsman](https://github.com/mkubaczyk/helmsman).
 - **Helmy's** read-only `security_status` tool now includes the open-incident counts.
 - **Demo:** `npm run demo` includes fake incidents for every state.
 - **Still on the engine:** **Accept** and **I added this** are not in Helmsman; they stay on the engine's admin page.
-- **Needs** helmsman-security with the merged-ping notification fix (PR "fix(notify): record a merged route ping on every incident it covers").
+- **Needs** a helmsman-security build that records a merged notification on every incident it covers.
 
 ## v1.22.0
 

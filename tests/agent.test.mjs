@@ -2165,10 +2165,27 @@ test("security_status unknown when either read fails or is last-good only", asyn
 test("security_status never prints accounts, routes or way keys", async (t) => {
   const text = await incidentsAsk(t, {
     incidents: incidentsResult([{ id: "i1", title: "Many failed logins", notification: "sent", wayKey: "caddy:vault.example.com:/", assets: [{ assetName: "proxy" }], timeline: [{ summary: "root failed" }] }]),
-    detection: detectionResult(ALL_OK)
+    detection: detectionResult([
+      { name: "alerts", state: "unknown", reason: "no successful read for 41 min: connect ECONNREFUSED 192.168.0.20:9200" },
+      { name: "dns", state: "issue", reason: "getaddrinfo ENOTFOUND wazuh-indexer.home.lan" }
+    ])
   });
   assert.match(text, /Incidents: 1 open/u);
+  assert.match(text, /Detection: Wazuh alerts can't see \(no successful read for 41 min\)\./u, "only the engine's fixed prefix");
+  assert.match(text, /Detection: DNS had a failed read\./u, "an issue row gives no reason");
   assert.doesNotMatch(text, /vault\.example\.com|root|wayKey/u);
+  assert.doesNotMatch(text, /192\.168\.0\.20|9200|ECONNREFUSED|wazuh-indexer|home\.lan|ENOTFOUND/u);
+});
+
+test("security_status says when it cuts the list of kinds", async (t) => {
+  const many = Array.from({ length: 12 }, (_, index) => ({ id: `i${index}`, title: `Kind ${index}`, notification: "none", state: "open", assets: [] }));
+  const text = await incidentsAsk(t, { incidents: incidentsResult(many), detection: detectionResult(ALL_OK) });
+  assert.match(text, /Kind 9, and 2 more kinds\./u);
+  assert.doesNotMatch(text, /Kind 10|Kind 11|first 12/u);
+  const cut = await incidentsAsk(t, { incidents: incidentsResult(many, { engine: { total: 214 } }), detection: detectionResult(ALL_OK) });
+  assert.match(cut, /Incidents: 214 open .*, and 2 more kinds \(kinds from the first 12 incidents\)\./u);
+  const few = await incidentsAsk(t, { incidents: incidentsResult(many.slice(0, 3), { engine: { total: 5 } }), detection: detectionResult(ALL_OK) });
+  assert.match(few, /Incidents: 5 open .*Kind 2 \(kinds from the first 3 incidents\)\./u);
 });
 
 test("security_status item detail has no incident block", async (t) => {
@@ -2188,7 +2205,7 @@ test("security_status zero incidents is never all-clear unless every source repo
     assert.doesNotMatch(text, /none open;|all detection sources reporting/u, kind);
   }
   const issue = await incidentsAsk(t, { incidents: incidentsResult([]), detection: detectionResult(cases.issue) });
-  assert.match(issue, /Detection: DNS had a failed read \(timeout\)\./u);
+  assert.match(issue, /Detection: DNS had a failed read\./u);
 });
 
 test("security_status counts a single machine in the singular", async (t) => {

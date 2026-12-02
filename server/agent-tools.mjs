@@ -1912,6 +1912,16 @@ function securityDetectionSummary(statusResponse) {
   };
 }
 
+// A blind row's reason is the engine's fixed prefix, then ": " and the raw
+// read error. Helmy keeps only a prefix the engine is known to write; the
+// error can name internal hosts, IPs and ports (spec §5.5).
+const SECURITY_BLIND_PREFIX = /^(?:not read yet|no successful read for \d+ min)$/u;
+function securityBlindReason(reason) {
+  if (typeof reason !== "string") return "";
+  const prefix = reason.split(": ", 1)[0].trim();
+  return SECURITY_BLIND_PREFIX.test(prefix) ? prefix : "";
+}
+
 async function securityIncidentLines(context) {
   let incidents = null;
   let status = null;
@@ -1952,19 +1962,24 @@ async function securityIncidentLines(context) {
       }
     }
     const notified = items.filter((item) => item.notification === "sent").length;
-    const kinds = [...byTitle].slice(0, 10).map(([title, count]) => `${count} ${title}`).join(", ");
+    const shownKinds = [...byTitle].slice(0, 10).map(([title, count]) => `${count} ${title}`);
+    const moreKinds = byTitle.size - shownKinds.length;
+    let kinds = shownKinds.join(", ");
+    if (kinds && moreKinds > 0) kinds += `, and ${moreKinds} more ${moreKinds === 1 ? "kind" : "kinds"}`;
+    // The open list is cut at the engine's page size: the kinds come from it.
+    if (kinds && total > items.length) kinds += ` (kinds from the first ${items.length} incidents)`;
     const on = machines.size ? ` on ${machines.size} ${machines.size === 1 ? "machine" : "machines"}` : "";
     lines.push(`Incidents: ${total} open (${notified} notified)${on}${kinds ? `: ${kinds}` : ""}.`);
   }
   for (const row of detection.blind.slice(0, 4)) {
     const label = SECURITY_SOURCE_LABELS[row.name] || untrusted(row.name, 30) || "A source";
-    const reason = untrusted(row.reason, 120);
+    const reason = securityBlindReason(row.reason);
     lines.push(`Detection: ${label} can't see${reason ? ` (${reason})` : ""}.`);
   }
+  // An issue row's reason is the raw read error (hosts, IPs, ports): none of it.
   for (const row of detection.failing.slice(0, 4)) {
     const label = SECURITY_SOURCE_LABELS[row.name] || untrusted(row.name, 30) || "A source";
-    const reason = untrusted(row.reason, 120);
-    lines.push(`Detection: ${label} had a failed read${reason ? ` (${reason})` : ""}.`);
+    lines.push(`Detection: ${label} had a failed read.`);
   }
   return lines;
 }
