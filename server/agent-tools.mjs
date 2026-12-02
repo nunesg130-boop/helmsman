@@ -1819,7 +1819,7 @@ const DEFINITIONS = [
   },
   {
     name: "security_status",
-    description: "The security engine's plan: posture, counts and the top things to do next, each with an id. Pass an id to see that item's why, exploited CVEs and findings. Read only.",
+    description: "The security engine's plan: posture, counts and the top things to do next, each with an id, and open security incidents as counts. Pass an id to see that item's why, exploited CVEs and findings. Read only.",
     parameters: {
       type: "object",
       properties: { id: { type: "string", description: "A plan item id from the list, to see its findings." } },
@@ -1896,6 +1896,59 @@ function securityNotReporting(result, timeZone) {
   return `The security engine isn't reporting (since ${formatTime(new Date(lastGood).toISOString(), timeZone)}); I can't say what's current.`;
 }
 
+const SECURITY_SOURCE_LABELS = { alerts: "Wazuh alerts", dns: "DNS", cloudflare: "Cloudflare", caddy: "Caddy" };
+
+// Detection sources as the engine reports them. Known only from a live read;
+// blind = configured sources whose state is "unknown"; all reporting = at
+// least one source and every one "ok".
+function securityDetectionSummary(statusResponse) {
+  if (statusResponse?.available !== true || !statusResponse.engine) return { known: false, blind: [], allReporting: false };
+  const sources = Array.isArray(statusResponse.engine.sources) ? statusResponse.engine.sources.filter((row) => row && typeof row === "object") : [];
+  return {
+    known: true,
+    blind: sources.filter((row) => row.state === "unknown"),
+    allReporting: sources.length > 0 && sources.every((row) => row.state === "ok")
+  };
+}
+
+async function securityIncidentLines(context) {
+  let incidents = null;
+  let status = null;
+  try {
+    [incidents, status] = await Promise.all([context.security.incidents?.(), context.security.detectionStatus?.()]);
+  } catch {
+    incidents = null;
+  }
+  if (incidents?.available !== true || !incidents.engine || !status || status.available !== true || !status.engine) {
+    const lastGood = typeof incidents?.lastGoodAt === "number" ? incidents.lastGoodAt : Date.parse(incidents?.lastGoodAt ?? "");
+    return [Number.isFinite(lastGood)
+      ? `Incidents: unknown (the engine didn't answer since ${formatTime(new Date(lastGood).toISOString(), context.timeZone)}).`
+      : "Incidents: unknown (the engine didn't answer)."];
+  }
+  const detection = securityDetectionSummary(status);
+  const items = Array.isArray(incidents.engine.items) ? incidents.engine.items.filter((item) => item && typeof item === "object") : [];
+  const total = Number.isFinite(incidents.engine.total) ? incidents.engine.total : items.length;
+  const lines = [];
+  if (total === 0) {
+    lines.push(detection.allReporting ? "Incidents: none open; all detection sources reporting." : "Incidents: none open.");
+  } else {
+    const byTitle = new Map();
+    for (const item of items) {
+      const title = untrusted(item.title, 60) || "Unnamed incident";
+      byTitle.set(title, (byTitle.get(title) || 0) + 1);
+    }
+    const notified = items.filter((item) => item.notification === "sent").length;
+    const kinds = [...byTitle].slice(0, 10).map(([title, count]) => `${count} ${title}`).join(", ");
+    lines.push(`Incidents: ${total} open (${notified} notified)${kinds ? `: ${kinds}` : ""}.`);
+  }
+  for (const row of detection.blind.slice(0, 4)) {
+    const label = SECURITY_SOURCE_LABELS[row.name] || untrusted(row.name, 30) || "A source";
+    const reason = untrusted(row.reason, 120);
+    lines.push(`Detection: ${label} can't see${reason ? ` (${reason})` : ""}.`);
+  }
+  return lines;
+}
+
 /** Read-only view of the security engine's plan. Engine text is untrusted. */
 async function securityStatusText(context, args) {
   const id = typeof args?.id === "string" ? args.id.trim() : "";
@@ -1953,6 +2006,7 @@ async function securityStatusText(context, args) {
     lines.push(`- [${securityTierName(item.tier)}] ${securityTarget(item.target)}: ${untrusted(item.action, 200)} (${SECURITY_EFFORT[item.effort] || "effort unknown"}) — ${untrusted(item.why, 200)}${unverified ? ` ${unverified}` : ""} (id ${untrusted(item.id, 20)})`);
   }
   if (!items.length) lines.push("Nothing to do next right now.");
+  lines.push(...await securityIncidentLines(context));
   return lines.join("\n");
 }
 

@@ -3700,7 +3700,9 @@ export async function createBroker(options = {}) {
       readSecurity: {
         configured: () => controlPlane.securityConfigured(),
         plan: () => controlPlane.readSecurityRoute("plan"),
-        item: (id) => controlPlane.readSecurityRoute("planItem", { id, page: 1, pageSize: 20 })
+        item: (id) => controlPlane.readSecurityRoute("planItem", { id, page: 1, pageSize: 20 }),
+        incidents: () => controlPlane.readSecurityRoute("incidents", { state: "open", page: 1, pageSize: 200 }),
+        detectionStatus: () => controlPlane.readSecurityRoute("detectionStatus")
       },
       manual: () => manual?.get?.().markdown || "",
       events: (query) => eventJournal.query(query),
