@@ -319,7 +319,7 @@ test("Review Focus 2: more than 200 open incidents says the list is cut and coun
   assert.match(page, /Open \(214\)/u);
   assert.match(page, /200 of 214 shown/u);
   const line = plain(renderIncidentsOverviewLine({ open, status: status(), now: NOW }));
-  assert.match(line, /^214 open incidents, 3 notified/u);
+  assert.match(line, /^214 open incidents, at least 3 notified/u);
   assert.match(line, /200 of 214 shown/u);
 });
 

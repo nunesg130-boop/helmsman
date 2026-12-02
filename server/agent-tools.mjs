@@ -1968,8 +1968,11 @@ async function securityIncidentLines(context) {
     if (kinds && moreKinds > 0) kinds += `, and ${moreKinds} more ${moreKinds === 1 ? "kind" : "kinds"}`;
     // The open list is cut at the engine's page size: the kinds come from it.
     if (kinds && total > items.length) kinds += ` (kinds from the first ${items.length} incidents)`;
-    const on = machines.size ? ` on ${machines.size} ${machines.size === 1 ? "machine" : "machines"}` : "";
-    lines.push(`Incidents: ${total} open (${notified} notified)${on}${kinds ? `: ${kinds}` : ""}.`);
+    // With the open list cut at the engine's page size, notified and machine counts only cover the
+    // shown rows, so they are lower bounds.
+    const atLeast = total > items.length ? "at least " : "";
+    const on = machines.size ? ` on ${atLeast}${machines.size} ${machines.size === 1 ? "machine" : "machines"}` : "";
+    lines.push(`Incidents: ${total} open (${atLeast}${notified} notified)${on}${kinds ? `: ${kinds}` : ""}.`);
   }
   for (const row of detection.blind.slice(0, 4)) {
     const label = SECURITY_SOURCE_LABELS[row.name] || untrusted(row.name, 30) || "A source";

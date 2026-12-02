@@ -155,7 +155,8 @@ export function renderIncidentsOverviewLine({ open, status, now = Date.now() } =
     const notified = engine.items.filter((item) => item?.notification === "sent").length;
     const cut = cutNote(engine);
     const tone = engine.items.some((item) => item?.ping === true) ? "danger" : "warning";
-    return line(`<strong>${escapeHtml(incidentsWord(count))}</strong>${escapeHtml(`, ${notified} notified${cut ? ` (${cut})` : ""}`)}`, tone);
+    // A cut list only shows the first page, so its notified count is a lower bound.
+    return line(`<strong>${escapeHtml(incidentsWord(count))}</strong>${escapeHtml(`, ${cut ? "at least " : ""}${notified} notified${cut ? ` (${cut})` : ""}`)}`, tone);
   }
   const health = detectionHealth(status);
   if (!health.known) return line(escapeHtml("No open incidents; detection status unknown"), "warning");

@@ -2177,6 +2177,17 @@ test("security_status never prints accounts, routes or way keys", async (t) => {
   assert.doesNotMatch(text, /192\.168\.0\.20|9200|ECONNREFUSED|wazuh-indexer|home\.lan|ENOTFOUND/u);
 });
 
+test("security_status marks notified and machine counts as lower bounds when the open list is cut", async (t) => {
+  const shown = [
+    { id: "a", title: "Many failed logins", notification: "sent", state: "open", assets: [{ assetKey: "m1", assetName: "one" }] },
+    { id: "b", title: "Many failed logins", notification: "none", state: "open", assets: [{ assetKey: "m2", assetName: "two" }] }
+  ];
+  const text = await incidentsAsk(t, { incidents: incidentsResult(shown, { engine: { total: 214 } }), detection: detectionResult(ALL_OK) });
+  assert.match(text, /Incidents: 214 open \(at least 1 notified\) on at least 2 machines: /u);
+  const whole = await incidentsAsk(t, { incidents: incidentsResult(shown), detection: detectionResult(ALL_OK) });
+  assert.match(whole, /Incidents: 2 open \(1 notified\) on 2 machines: /u);
+});
+
 test("security_status says when it cuts the list of kinds", async (t) => {
   const many = Array.from({ length: 12 }, (_, index) => ({ id: `i${index}`, title: `Kind ${index}`, notification: "none", state: "open", assets: [] }));
   const text = await incidentsAsk(t, { incidents: incidentsResult(many), detection: detectionResult(ALL_OK) });
@@ -2184,6 +2195,8 @@ test("security_status says when it cuts the list of kinds", async (t) => {
   assert.doesNotMatch(text, /Kind 10|Kind 11|first 12/u);
   const cut = await incidentsAsk(t, { incidents: incidentsResult(many, { engine: { total: 214 } }), detection: detectionResult(ALL_OK) });
   assert.match(cut, /Incidents: 214 open .*, and 2 more kinds \(kinds from the first 12 incidents\)\./u);
+  // The notified and machine counts come from the shown rows only, so they are lower bounds.
+  assert.match(cut, /Incidents: 214 open \(at least \d+ notified\)/u);
   const few = await incidentsAsk(t, { incidents: incidentsResult(many.slice(0, 3), { engine: { total: 5 } }), detection: detectionResult(ALL_OK) });
   assert.match(few, /Incidents: 5 open .*Kind 2 \(kinds from the first 3 incidents\)\./u);
 });
