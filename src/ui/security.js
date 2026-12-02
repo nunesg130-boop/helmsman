@@ -12,6 +12,9 @@
 
 import { escapeOperationsHtml as escapeHtml } from "./operations-views.js";
 
+// Shared with security-incidents.js.
+export { escapeHtml };
+
 export const SECURITY_POLL_MS = 60_000;
 export const SECURITY_FINDINGS_PAGE_SIZE = 20;
 export const SECURITY_IN_DEPTH_SECTIONS = Object.freeze([
@@ -165,7 +168,7 @@ function countsSentence(counts, kevCves = []) {
 
 // ------------------------------------------------------------ fragments --
 
-function chip(label, tone = "neutral") {
+export function chip(label, tone = "neutral") {
   return `<span class="sec-chip is-${tone}">${escapeHtml(label)}</span>`;
 }
 
@@ -179,7 +182,7 @@ function unavailableNote(response, what) {
   return `<p class="sec-muted">${escapeHtml(capitalize(what))}: unknown. ${escapeHtml(reasonText(response.reason))}</p>`;
 }
 
-function outageBanner(response, engine, now) {
+export function outageBanner(response, engine, now) {
   const unavailable = response?.available === false;
   const stale = engine?.stale === true;
   if (!unavailable && !stale) return "";
@@ -195,7 +198,7 @@ function outageBanner(response, engine, now) {
   return `<div class="sec-banner" role="status"><span class="sec-banner__icon">${defaultIcon("shield")}</span><div><strong>${escapeHtml(headline)}</strong>${detail ? `<span>${escapeHtml(detail)}</span>` : ""}</div></div>`;
 }
 
-function connectCard() {
+export function connectCard() {
   return `<section class="sec-card sec-connect" aria-labelledby="sec-connect-title">
     <span class="sec-connect__icon">${defaultIcon("shield")}</span>
     <div><h3 id="sec-connect-title">Connect the security engine</h3>
@@ -254,11 +257,11 @@ function itemRow(item, mark, { marksUnknown = false } = {}) {
   </button></li>`;
 }
 
-function detailsSection(id, title, body, { open = false, className = "" } = {}) {
+export function detailsSection(id, title, body, { open = false, className = "" } = {}) {
   return `<details class="sec-card sec-fold ${className}" data-security-section="${id}"${open ? " open" : ""}><summary class="sec-fold__summary"><span>${escapeHtml(title)}</span>${defaultIcon("chevron")}</summary><div class="sec-fold__body">${body}</div></details>`;
 }
 
-function rows(items, render, empty) {
+export function rows(items, render, empty) {
   return items.length ? `<ul class="sec-list">${items.map(render).join("")}</ul>` : `<p class="sec-muted">${escapeHtml(empty)}</p>`;
 }
 

@@ -648,9 +648,66 @@
   font-size: 12px;
 }
 
+/* -------------------------------------------------------- incidents -- */
+
+/* Overview line: the count, in its tone, opens the Incidents page. */
+.sec-incidents-line {
+  justify-self: start;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 560;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sec-incidents-line.is-danger { color: var(--sec-danger); }
+.sec-incidents-line.is-warning { color: var(--sec-warning); }
+.sec-incidents-line.is-success { color: var(--sec-success); }
+
+.sec-incidents-line:focus-visible {
+  border-radius: var(--radius-sm, 10px);
+  outline: 2px solid var(--sec-info);
+  outline-offset: 3px;
+}
+
+.sec-incidents-line:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* WireGuard peers under their row. */
+.sec-peers {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sec-peers ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sec-fold__body > .button {
+  margin-top: 10px;
+}
+
 @media (min-width: 900px) {
   .sec-page {
     gap: 16px;
+  }
+
+  .sec-detect {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .sec-card {

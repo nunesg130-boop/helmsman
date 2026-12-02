@@ -42,6 +42,7 @@
 !src/ui/manual-markdown.js
 !src/ui/network-map.js
 !src/ui/security.js
+!src/ui/security-incidents.js
 !src/ui/operations.css
 !src/ui/control.css
 !src/ui/retro.css
