@@ -868,7 +868,7 @@ export async function createAgent(options) {
       // enabled, in any connection state: when the engine is down the tool
       // says so, which is exactly when the owner asks.
       security: readSecurity && typeof readSecurity.plan === "function" && securityConfigured()
-        ? { plan: () => readSecurity.plan(), item: (id) => readSecurity.item(id) }
+        ? { plan: () => readSecurity.plan(), item: (id) => readSecurity.item(id), incidents: () => readSecurity.incidents?.(), detectionStatus: () => readSecurity.detectionStatus?.() }
         : null
     };
     const tools = toolDefinitions({ allowProposals, indexers: Boolean(toolContext.indexers), indexerTests: Boolean(toolContext.indexers?.test), security: Boolean(toolContext.security) });

@@ -18,7 +18,11 @@ export const SECURITY_ROUTE_IDS = Object.freeze([
   "unknowns",
   "exposure",
   "images",
-  "vulnerabilities"
+  "vulnerabilities",
+  "incidents",
+  "incident",
+  "detectionStatus",
+  "detectionEvents"
 ]);
 
 export const SECURITY_RESPONSE_LIMITS = Object.freeze({
@@ -58,9 +62,15 @@ const FIXED_PATHS = Object.freeze({
   issues: "/api/v1/issues",
   unknowns: "/api/v1/unknowns",
   exposure: "/api/v1/exposure",
-  images: "/api/v1/images"
+  images: "/api/v1/images",
+  incidents: "/api/v1/incidents",
+  detectionStatus: "/api/v1/detection/status",
+  detectionEvents: "/api/v1/detection/events"
 });
 const PLAN_ITEM_ID = /^[0-9a-f]{16}$/u;
+// The engine mints incident ids with randomUUID(): lower-case only.
+export const INCIDENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+const INCIDENT_STATES = new Set(["open", "closed", "accepted"]);
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 // The engine's own accepted values for each filter.
 const VULNERABILITY_FILTERS = Object.freeze({
@@ -142,8 +152,8 @@ function vulnerabilityQuery(parameters) {
 const PAGED_ROUTES = new Set(["assets", "issues", "unknowns", "planItem"]);
 const PAGING_KEYS = Object.freeze(["page", "pageSize"]);
 
-function withPaging(path, parameters) {
-  const query = new URLSearchParams();
+function withPaging(path, parameters, leading = new URLSearchParams()) {
+  const query = leading;
   if (parameters.page !== undefined && parameters.page !== null) {
     query.set("page", String(boundedInteger(parameters.page, 1, SECURITY_RESPONSE_LIMITS.maximumPage, "page")));
   }
@@ -182,6 +192,32 @@ export function authorizeSecurityRoute(routeId, method = "GET", parameters = {})
   }
   if (routeId === "vulnerabilities") {
     return { routeId, path: vulnerabilityQuery(record) };
+  }
+  if (routeId === "incident") {
+    onlyKeys(record, ["id"]);
+    if (typeof record.id !== "string" || !INCIDENT_ID.test(record.id)) {
+      invalidParameters("An incident id is a lower-case UUID.");
+    }
+    return { routeId, path: `/api/v1/incidents/${record.id}` };
+  }
+  if (routeId === "incidents") {
+    onlyKeys(record, ["state", ...PAGING_KEYS]);
+    const leading = new URLSearchParams();
+    if (record.state !== undefined && record.state !== null) {
+      if (typeof record.state !== "string" || !INCIDENT_STATES.has(record.state)) {
+        invalidParameters("An incident state is open, closed or accepted.");
+      }
+      leading.set("state", record.state);
+    }
+    return { routeId, path: withPaging(FIXED_PATHS.incidents, record, leading) };
+  }
+  if (routeId === "detectionEvents") {
+    onlyKeys(record, ["days", ...PAGING_KEYS]);
+    const leading = new URLSearchParams();
+    if (record.days !== undefined && record.days !== null) {
+      leading.set("days", String(boundedInteger(record.days, 1, 7, "number of days")));
+    }
+    return { routeId, path: withPaging(FIXED_PATHS.detectionEvents, record, leading) };
   }
   if (PAGED_ROUTES.has(routeId)) {
     onlyKeys(record, PAGING_KEYS);
@@ -360,6 +396,24 @@ const STATE_COUNTS = objectOf({
 });
 const FEED = objectOf({ fetchedAt: NUMBER, count: NUMBER });
 
+const INCIDENT_FIELDS = {
+  id: STRING,
+  kind: STRING,
+  title: STRING,
+  assets: arrayOf(objectOf({ assetKey: STRING, assetName: STRING })),
+  state: STRING,
+  ping: BOOLEAN,
+  openedAt: NUMBER,
+  lastEventAt: NUMBER,
+  closedAt: NUMBER,
+  closeReason: STRING,
+  unknownReason: STRING,
+  notification: STRING,
+  wayKey: STRING
+};
+const STATUS_ROW = objectOf({ name: STRING, state: STRING, reason: REDACTED, lastOkAt: NUMBER });
+const NOTIFY_CHANNEL = objectOf({ configured: BOOLEAN, lastOkAt: NUMBER, lastError: REDACTED });
+
 const RESPONSE_SCHEMAS = Object.freeze({
   health: objectOf({ ok: BOOLEAN, version: STRING, lastCycleAt: NUMBER, reason: STRING }),
   plan: objectOf({
@@ -530,6 +584,37 @@ const RESPONSE_SCHEMAS = Object.freeze({
     kevStale: BOOLEAN,
     epssStale: BOOLEAN,
     threatDataStale: BOOLEAN
+  }),
+  incidents: objectOf({ items: arrayOf(objectOf(INCIDENT_FIELDS)), ...PAGE }),
+  incident: objectOf({
+    ...INCIDENT_FIELDS,
+    timeline: arrayOf(objectOf({ at: NUMBER, kind: STRING, assetName: STRING, summary: STRING }))
+  }),
+  detectionStatus: objectOf({
+    sources: arrayOf(STATUS_ROW),
+    probes: arrayOf(STATUS_ROW),
+    wireguard: objectOf({
+      state: STRING,
+      reason: REDACTED,
+      peers: arrayOf(objectOf({ key: STRING, lastHandshakeAgoS: NUMBER })),
+      lastOkAt: NUMBER
+    }),
+    router: objectOf({ state: STRING, reason: REDACTED }),
+    routerVpn: objectOf({ state: STRING, reason: REDACTED }),
+    notify: objectOf({ homeAssistant: NOTIFY_CHANNEL, discord: NOTIFY_CHANNEL })
+  }),
+  detectionEvents: objectOf({
+    items: arrayOf(objectOf({
+      id: STRING,
+      at: NUMBER,
+      kind: STRING,
+      assetKey: STRING,
+      assetName: STRING,
+      summary: STRING,
+      day: STRING,
+      count: NUMBER
+    })),
+    ...PAGE
   })
 });
 

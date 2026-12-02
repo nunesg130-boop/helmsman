@@ -100,6 +100,8 @@ async function harness(t, { modelReplies = null, lookupAddress = "10.1.0.20", re
     failingIndexerIds: new Set(),
     securityPlan: async () => ({ available: false, reason: "NOT_CONFIGURED" }),
     securityItem: async () => ({ available: false, reason: "NOT_CONFIGURED" }),
+    securityIncidents: async () => ({ available: false, reason: "NOT_CONFIGURED" }),
+    securityDetection: async () => ({ available: false, reason: "NOT_CONFIGURED" }),
     prowlarr: (body) => (body.operation === "testAllIndexers"
       ? { ok: true, operation: body.operation, results: context.indexerList.map(({ id }) => ({ id, ok: !context.failingIndexerIds.has(id), message: context.failingIndexerIds.has(id) ? "Cloudflare challenge" : "" })) }
       : { ok: true, operation: body.operation, indexerId: body.indexerId, passed: !context.failingIndexerIds.has(body.indexerId), message: context.failingIndexerIds.has(body.indexerId) ? "Unable to connect to indexer: Cloudflare challenge" : "" })
@@ -145,7 +147,9 @@ async function harness(t, { modelReplies = null, lookupAddress = "10.1.0.20", re
     },
     readSecurity: readSecurity ? readSecurity(context) : {
       plan: async () => context.securityPlan(),
-      item: async (id) => context.securityItem(id)
+      item: async (id) => context.securityItem(id),
+      incidents: async () => context.securityIncidents(),
+      detectionStatus: async () => context.securityDetection()
     },
     manual: () => context.manualText ?? "# Lab\n## Hosts\n| media | 10.1.0.5 |\n## Runbooks\nRestart sonarr with docker restart sonarr.",
     events: async (query = {}) => ({ entries: context.journal.filter((entry) => !query.category || entry.category === query.category), nextCursor: null }),
@@ -2014,7 +2018,7 @@ test("security_status lists items by tier, at most ten, and notes unverified one
   assert.equal(itemLines[0], "- [Fix now] caddy: Patch caddy (Quick) — exploited Unverified: stale scan (id 1111111111111111)", "tier 1 comes first though the engine sent it last");
   assert.ok(itemLines.slice(1).every((line) => line.startsWith("- [This week]")), "routine items fall off after the urgent ones");
   assert.deepEqual(itemLines.slice(1).map((line) => line.match(/\(id (\w+)\)$/u)[1]), items.slice(1, 10).map(({ id }) => id), "stable: the engine's order within a tier");
-  assert.equal(text.split("\n").length, 2 + 10, "posture, counts and one line per item");
+  assert.equal(text.split("\n").filter((line) => !line.startsWith("Incidents:")).length, 2 + 10, "posture, counts and one line per item");
 });
 
 test("security_status keeps hostile engine text to one capped line per item", async (t) => {
@@ -2030,7 +2034,7 @@ test("security_status keeps hostile engine text to one capped line per item", as
     stateReason: hostile
   }));
   const { text } = await securityToolText(t, {}, { plan: async () => securityPlanResult({ items }) });
-  const lines = text.split("\n");
+  const lines = text.split("\n").filter((line) => !line.startsWith("Incidents:"));
   assert.equal(lines.length, 2 + 3, "posture, counts and exactly one line per item");
   assert.ok(text.length <= 2_600, `tool output capped: ${text.length}`);
   for (const line of lines.slice(2)) {
@@ -2072,7 +2076,9 @@ test("the tool follows the configured security service when the agent is told, i
     readSecurity: (context) => ({
       configured: () => configured,
       plan: async () => context.securityPlan(),
-      item: async (id) => context.securityItem(id)
+      item: async (id) => context.securityItem(id),
+      incidents: async () => context.securityIncidents(),
+      detectionStatus: async () => context.securityDetection()
     })
   });
   await configure(setup.agent, { autonomy: false, rules: [] });
@@ -2094,4 +2100,142 @@ test("the tool is offered only when a security connection exists", async (t) => 
   assert.equal(tools.includes("security_status"), true);
   const definition = withIt.context.modelCalls[0].tools.find(({ function: { name } }) => name === "security_status").function;
   assert.deepEqual(Object.keys(definition.parameters.properties), ["id"], "read only: the only argument is an item id");
+});
+
+// --------------------------------------------- security_status incidents --
+
+function incidentsResult(items, overrides = {}) {
+  return { available: true, reason: null, fetchedAt: START, lastGoodAt: START, engine: { items, total: items.length, ...overrides.engine }, ...overrides.top };
+}
+
+function detectionResult(sources, overrides = {}) {
+  return { available: true, reason: null, fetchedAt: START, lastGoodAt: START, engine: { sources }, ...overrides };
+}
+
+async function incidentsAsk(t, { incidents, detection, args = {} }) {
+  const setup = await securityHarness(t, { modelReplies: securityToolReply(args) });
+  setup.context.securityPlan = async () => securityPlanResult();
+  setup.context.securityItem = async () => ({ available: true, engine: { item: { id: SEC_ID_A, tier: 1, effort: "quick", action: "Update nginx", why: "x", kevCves: [], target: { assetName: "proxy", container: "nginx" } }, findings: { items: [], total: 0 } } });
+  setup.context.securityIncidents = async () => incidents;
+  setup.context.securityDetection = async () => detection;
+  await api(setup.agent, "POST", "/api/v2/agent/ask", { question: "Security?" });
+  return lastToolResult(setup.context);
+}
+
+const ALL_OK = [{ name: "alerts", state: "ok" }, { name: "dns", state: "ok" }, { name: "cloudflare", state: "ok" }, { name: "caddy", state: "ok" }];
+
+test("security_status adds open incidents by kind", async (t) => {
+  const text = await incidentsAsk(t, {
+    incidents: incidentsResult([
+      { id: "i1", title: "Many failed logins", notification: "sent", state: "open", assets: [{ assetKey: "a" }, { assetKey: "b" }] },
+      { id: "i2", title: "New listening port", notification: "none", state: "open", assets: [{ assetKey: "b" }, { assetKey: "c" }] }
+    ]),
+    detection: detectionResult(ALL_OK)
+  });
+  assert.match(text, /Incidents: 2 open \(1 notified\) on 3 machines: 1 Many failed logins, 1 New listening port\./u);
+});
+
+test("security_status names a blind source", async (t) => {
+  const text = await incidentsAsk(t, {
+    incidents: incidentsResult([]),
+    detection: detectionResult([{ name: "alerts", state: "ok" }, { name: "caddy", state: "unknown", reason: "no successful read for 41 min" }])
+  });
+  assert.match(text, /Detection: Caddy can't see \(no successful read for 41 min\)\./u);
+});
+
+test("security_status all clear", async (t) => {
+  const text = await incidentsAsk(t, { incidents: incidentsResult([]), detection: detectionResult(ALL_OK) });
+  assert.match(text, /Incidents: none open; all detection sources reporting\./u);
+});
+
+test("security_status unknown when either read fails or is last-good only", async (t) => {
+  const cases = [
+    [{ available: false, reason: "UPSTREAM_ERROR", lastGoodAt: START, engine: { items: [{ title: "Cached one" }], total: 7 } }, detectionResult(ALL_OK)],
+    [incidentsResult([]), { available: false, reason: "UPSTREAM_ERROR", lastGoodAt: START, engine: { sources: ALL_OK } }]
+  ];
+  for (const [incidents, detection] of cases) {
+    const text = await incidentsAsk(t, { incidents, detection });
+    assert.match(text, /Incidents: unknown \(the engine didn't answer since .+\)\./u);
+    assert.doesNotMatch(text, /Cached one|7 open|none open/u);
+  }
+  const noTime = await incidentsAsk(t, { incidents: { available: false, reason: "NOT_CONFIGURED" }, detection: detectionResult(ALL_OK) });
+  assert.match(noTime, /Incidents: unknown \(the engine didn't answer\)\./u);
+});
+
+test("security_status never prints accounts, routes or way keys", async (t) => {
+  const text = await incidentsAsk(t, {
+    incidents: incidentsResult([{ id: "i1", title: "Many failed logins", notification: "sent", wayKey: "caddy:vault.example.com:/", assets: [{ assetName: "proxy" }], timeline: [{ summary: "root failed" }] }]),
+    detection: detectionResult([
+      { name: "alerts", state: "unknown", reason: "no successful read for 41 min: connect ECONNREFUSED 192.168.0.20:9200" },
+      { name: "dns", state: "issue", reason: "getaddrinfo ENOTFOUND wazuh-indexer.home.lan" }
+    ])
+  });
+  assert.match(text, /Incidents: 1 open/u);
+  assert.match(text, /Detection: Wazuh alerts can't see \(no successful read for 41 min\)\./u, "only the engine's fixed prefix");
+  assert.match(text, /Detection: DNS had a failed read\./u, "an issue row gives no reason");
+  assert.doesNotMatch(text, /vault\.example\.com|root|wayKey/u);
+  assert.doesNotMatch(text, /192\.168\.0\.20|9200|ECONNREFUSED|wazuh-indexer|home\.lan|ENOTFOUND/u);
+});
+
+test("security_status marks notified and machine counts as lower bounds when the open list is cut", async (t) => {
+  const shown = [
+    { id: "a", title: "Many failed logins", notification: "sent", state: "open", assets: [{ assetKey: "m1", assetName: "one" }] },
+    { id: "b", title: "Many failed logins", notification: "none", state: "open", assets: [{ assetKey: "m2", assetName: "two" }] }
+  ];
+  const text = await incidentsAsk(t, { incidents: incidentsResult(shown, { engine: { total: 214 } }), detection: detectionResult(ALL_OK) });
+  assert.match(text, /Incidents: 214 open \(at least 1 notified\) on at least 2 machines: /u);
+  const whole = await incidentsAsk(t, { incidents: incidentsResult(shown), detection: detectionResult(ALL_OK) });
+  assert.match(whole, /Incidents: 2 open \(1 notified\) on 2 machines: /u);
+});
+
+test("security_status says when it cuts the list of kinds", async (t) => {
+  const many = Array.from({ length: 12 }, (_, index) => ({ id: `i${index}`, title: `Kind ${index}`, notification: "none", state: "open", assets: [] }));
+  const text = await incidentsAsk(t, { incidents: incidentsResult(many), detection: detectionResult(ALL_OK) });
+  assert.match(text, /Kind 9, and 2 more kinds\./u);
+  assert.doesNotMatch(text, /Kind 10|Kind 11|first 12/u);
+  const cut = await incidentsAsk(t, { incidents: incidentsResult(many, { engine: { total: 214 } }), detection: detectionResult(ALL_OK) });
+  assert.match(cut, /Incidents: 214 open .*, and 2 more kinds \(kinds from the first 12 incidents\)\./u);
+  // The notified and machine counts come from the shown rows only, so they are lower bounds.
+  assert.match(cut, /Incidents: 214 open \(at least \d+ notified\)/u);
+  const few = await incidentsAsk(t, { incidents: incidentsResult(many.slice(0, 3), { engine: { total: 5 } }), detection: detectionResult(ALL_OK) });
+  assert.match(few, /Incidents: 5 open .*Kind 2 \(kinds from the first 3 incidents\)\./u);
+});
+
+test("security_status item detail has no incident block", async (t) => {
+  const text = await incidentsAsk(t, { args: { id: SEC_ID_A }, incidents: incidentsResult([]), detection: detectionResult(ALL_OK) });
+  assert.doesNotMatch(text, /Incidents:|Detection:/u);
+});
+
+test("security_status zero incidents is never all-clear unless every source reports", async (t) => {
+  const cases = {
+    blind: [{ name: "alerts", state: "ok" }, { name: "caddy", state: "unknown", reason: "no read" }],
+    issue: [{ name: "alerts", state: "ok" }, { name: "dns", state: "issue", reason: "timeout" }],
+    empty: []
+  };
+  for (const [kind, sources] of Object.entries(cases)) {
+    const text = await incidentsAsk(t, { incidents: incidentsResult([]), detection: detectionResult(sources) });
+    assert.match(text, /Incidents: none open that the engine can see\./u, kind);
+    assert.doesNotMatch(text, /none open;|all detection sources reporting/u, kind);
+  }
+  const issue = await incidentsAsk(t, { incidents: incidentsResult([]), detection: detectionResult(cases.issue) });
+  assert.match(issue, /Detection: DNS had a failed read\./u);
+});
+
+test("security_status counts a single machine in the singular", async (t) => {
+  const text = await incidentsAsk(t, { incidents: incidentsResult([{ title: "New listening port", assets: [{ assetKey: "a", assetName: "zz-secret-host" }] }]), detection: detectionResult(ALL_OK) });
+  assert.match(text, /Incidents: 1 open \(0 notified\) on 1 machine: 1 New listening port\./u);
+  assert.doesNotMatch(text, /zz-secret-host/u);
+});
+
+test("security_status takes the unknown-since time from the read that failed", async (t) => {
+  const older = START - 3_600_000;
+  const down = (ms) => ({ available: false, reason: "UPSTREAM_ERROR", lastGoodAt: ms });
+  const detectionOnly = await incidentsAsk(t, { incidents: incidentsResult([]), detection: down(older) });
+  const incidentsOnly = await incidentsAsk(t, { incidents: down(older), detection: detectionResult(ALL_OK) });
+  const both = await incidentsAsk(t, { incidents: down(START), detection: down(older) });
+  const line = (text) => text.match(/Incidents: unknown.*\./u)[0];
+  assert.equal(line(detectionOnly), line(incidentsOnly), "detection-only failure uses detection's time, not incidents'");
+  assert.equal(line(both), line(incidentsOnly), "both failed: the older time");
+  const recent = await incidentsAsk(t, { incidents: down(START), detection: detectionResult(ALL_OK) });
+  assert.notEqual(line(recent), line(incidentsOnly));
 });

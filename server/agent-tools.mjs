@@ -1819,7 +1819,7 @@ const DEFINITIONS = [
   },
   {
     name: "security_status",
-    description: "The security engine's plan: posture, counts and the top things to do next, each with an id. Pass an id to see that item's why, exploited CVEs and findings. Read only.",
+    description: "The security engine's plan: posture, counts and the top things to do next, each with an id, and open security incidents as counts. Pass an id to see that item's why, exploited CVEs and findings. Read only.",
     parameters: {
       type: "object",
       properties: { id: { type: "string", description: "A plan item id from the list, to see its findings." } },
@@ -1896,6 +1896,97 @@ function securityNotReporting(result, timeZone) {
   return `The security engine isn't reporting (since ${formatTime(new Date(lastGood).toISOString(), timeZone)}); I can't say what's current.`;
 }
 
+const SECURITY_SOURCE_LABELS = { alerts: "Wazuh alerts", dns: "DNS", cloudflare: "Cloudflare", caddy: "Caddy" };
+
+// Detection sources as the engine reports them. Known only from a live read;
+// blind = configured sources whose state is "unknown"; all reporting = at
+// least one source and every one "ok".
+function securityDetectionSummary(statusResponse) {
+  if (statusResponse?.available !== true || !statusResponse.engine) return { known: false, blind: [], failing: [], allReporting: false };
+  const sources = Array.isArray(statusResponse.engine.sources) ? statusResponse.engine.sources.filter((row) => row && typeof row === "object") : [];
+  return {
+    known: true,
+    blind: sources.filter((row) => row.state === "unknown"),
+    failing: sources.filter((row) => row.state === "issue"),
+    allReporting: sources.length > 0 && sources.every((row) => row.state === "ok")
+  };
+}
+
+// A blind row's reason is the engine's fixed prefix, then ": " and the raw
+// read error. Helmy keeps only a prefix the engine is known to write; the
+// error can name internal hosts, IPs and ports (spec §5.5).
+const SECURITY_BLIND_PREFIX = /^(?:not read yet|no successful read for \d+ min)$/u;
+function securityBlindReason(reason) {
+  if (typeof reason !== "string") return "";
+  const prefix = reason.split(": ", 1)[0].trim();
+  return SECURITY_BLIND_PREFIX.test(prefix) ? prefix : "";
+}
+
+async function securityIncidentLines(context) {
+  let incidents = null;
+  let status = null;
+  try {
+    [incidents, status] = await Promise.all([context.security.incidents?.(), context.security.detectionStatus?.()]);
+  } catch {
+    incidents = null;
+  }
+  if (incidents?.available !== true || !incidents.engine || !status || status.available !== true || !status.engine) {
+    // The clock comes from whichever read failed; if both failed, the older.
+    const stamp = (result) => {
+      const value = typeof result?.lastGoodAt === "number" ? result.lastGoodAt : Date.parse(result?.lastGoodAt ?? "");
+      return Number.isFinite(value) ? value : null;
+    };
+    const failed = [];
+    if (incidents?.available !== true || !incidents.engine) failed.push(stamp(incidents));
+    if (!status || status.available !== true || !status.engine) failed.push(stamp(status));
+    const known = failed.filter((value) => value !== null);
+    const since = known.length ? Math.min(...known) : null;
+    return [since !== null
+      ? `Incidents: unknown (the engine didn't answer since ${formatTime(new Date(since).toISOString(), context.timeZone)}).`
+      : "Incidents: unknown (the engine didn't answer)."];
+  }
+  const detection = securityDetectionSummary(status);
+  const items = Array.isArray(incidents.engine.items) ? incidents.engine.items.filter((item) => item && typeof item === "object") : [];
+  const total = Number.isFinite(incidents.engine.total) ? incidents.engine.total : items.length;
+  const lines = [];
+  if (total === 0) {
+    lines.push(detection.allReporting ? "Incidents: none open; all detection sources reporting." : "Incidents: none open that the engine can see.");
+  } else {
+    const byTitle = new Map();
+    const machines = new Set();
+    for (const item of items) {
+      const title = untrusted(item.title, 60) || "Unnamed incident";
+      byTitle.set(title, (byTitle.get(title) || 0) + 1);
+      for (const asset of Array.isArray(item.assets) ? item.assets : []) {
+        if (typeof asset?.assetKey === "string" && asset.assetKey) machines.add(asset.assetKey);
+      }
+    }
+    const notified = items.filter((item) => item.notification === "sent").length;
+    const shownKinds = [...byTitle].slice(0, 10).map(([title, count]) => `${count} ${title}`);
+    const moreKinds = byTitle.size - shownKinds.length;
+    let kinds = shownKinds.join(", ");
+    if (kinds && moreKinds > 0) kinds += `, and ${moreKinds} more ${moreKinds === 1 ? "kind" : "kinds"}`;
+    // The open list is cut at the engine's page size: the kinds come from it.
+    if (kinds && total > items.length) kinds += ` (kinds from the first ${items.length} incidents)`;
+    // With the open list cut at the engine's page size, notified and machine counts only cover the
+    // shown rows, so they are lower bounds.
+    const atLeast = total > items.length ? "at least " : "";
+    const on = machines.size ? ` on ${atLeast}${machines.size} ${machines.size === 1 ? "machine" : "machines"}` : "";
+    lines.push(`Incidents: ${total} open (${atLeast}${notified} notified)${on}${kinds ? `: ${kinds}` : ""}.`);
+  }
+  for (const row of detection.blind.slice(0, 4)) {
+    const label = SECURITY_SOURCE_LABELS[row.name] || untrusted(row.name, 30) || "A source";
+    const reason = securityBlindReason(row.reason);
+    lines.push(`Detection: ${label} can't see${reason ? ` (${reason})` : ""}.`);
+  }
+  // An issue row's reason is the raw read error (hosts, IPs, ports): none of it.
+  for (const row of detection.failing.slice(0, 4)) {
+    const label = SECURITY_SOURCE_LABELS[row.name] || untrusted(row.name, 30) || "A source";
+    lines.push(`Detection: ${label} had a failed read.`);
+  }
+  return lines;
+}
+
 /** Read-only view of the security engine's plan. Engine text is untrusted. */
 async function securityStatusText(context, args) {
   const id = typeof args?.id === "string" ? args.id.trim() : "";
@@ -1953,6 +2044,7 @@ async function securityStatusText(context, args) {
     lines.push(`- [${securityTierName(item.tier)}] ${securityTarget(item.target)}: ${untrusted(item.action, 200)} (${SECURITY_EFFORT[item.effort] || "effort unknown"}) — ${untrusted(item.why, 200)}${unverified ? ` ${unverified}` : ""} (id ${untrusted(item.id, 20)})`);
   }
   if (!items.length) lines.push("Nothing to do next right now.");
+  lines.push(...await securityIncidentLines(context));
   return lines.join("\n");
 }
 

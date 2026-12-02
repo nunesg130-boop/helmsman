@@ -205,7 +205,7 @@ function installFakeBrowser(fetchHandler, suffix) {
   const portainerNav = routeElements("portainer", { workspace: "infrastructure", service: "portainer" });
   const infrastructureOnly = [...infrastructureGlobalNav, ...proxmoxNav, ...portainerNav];
   const systemOnly = routeElements("system", { workspace: "system" });
-  const securityOnly = ["overview", "in-depth"].flatMap((route) => routeElements(route, { workspace: "security" }));
+  const securityOnly = ["overview", "security-incidents", "in-depth"].flatMap((route) => routeElements(route, { workspace: "security" }));
   const sharedRoutes = ["logs", "settings"].flatMap((route) => routeElements(route));
   const routes = [...systemOnly, ...mediaOnly, ...infrastructureOnly, ...securityOnly, ...sharedRoutes];
   const workspaceButtons = ["system", "media", "infrastructure", "security"].flatMap((workspace) => Array.from({ length: 2 }, () => {
@@ -1119,9 +1119,19 @@ async function emptyStateLayoutContract() {
   assert.equal((documentMarkup.match(/data-route="home"/gu) || []).length, 0, "legacy Media Home must remain a route alias rather than a duplicate navigation entry");
   assert.equal((documentMarkup.match(/data-route="overview"/gu) || []).length, 6, "Media, Infrastructure and Security must expose Overview in desktop and mobile navigation");
   assert.equal((documentMarkup.match(/data-route="overview"[^>]*>[\s\S]*?<span>Overview<\/span>/gu) || []).length, 6, "Overview must use the same visible label in every workspace");
-  for (const route of ["overview", "in-depth"]) {
+  for (const route of ["overview", "security-incidents", "in-depth"]) {
     assert.equal((documentMarkup.match(new RegExp(`class="[^"]*workspace-security-only[^"]*"[^>]+data-route="${route}"`, "gu")) || []).length, 2, `${route} must appear in the desktop and mobile Security navigation`);
   }
+  assert.equal(
+    (documentMarkup.match(/workspace-security-only[^>]+data-route="overview"[\s\S]*?workspace-security-only[^>]+data-route="security-incidents"[^>]*>[\s\S]*?<span>Incidents<\/span>[\s\S]*?workspace-security-only[^>]+data-route="in-depth"/gu) || []).length,
+    2,
+    "Security navigation must list Incidents between Overview and In Depth on desktop and mobile"
+  );
+  assert.match(
+    application,
+    /\{ workspace: "security", route: "security-incidents", title: "Security incidents", area: "Security", terms: "detection alerts logins" \}/u,
+    "the search index must name the Security Incidents page so it can't be confused with Infrastructure's"
+  );
   for (const route of ["overview", "connectors", "proxmox", "workloads", "portainer", "incidents"]) {
     assert.equal((documentMarkup.match(new RegExp(`class="[^"]*workspace-infrastructure-only[^"]*"[^>]+data-route="${route}"`, "gu")) || []).length, 2, `${route} must appear only in the desktop and mobile Infrastructure navigation`);
   }
@@ -3437,6 +3447,22 @@ async function infrastructureWorkspaceContract() {
     if (path === "/api/v2/security/holds") {
       return jsonResponse({ available: true, reason: null, fetchedAt: new Date().toISOString(), lastGoodAt: new Date().toISOString(), engine: { items: [] } });
     }
+    if (path.startsWith("/api/v2/security/incidents?")) {
+      const open = path === "/api/v2/security/incidents?state=open&page=1&pageSize=200";
+      const items = open
+        ? [{ id: "00000000-0000-4000-8000-000000000001", kind: "auth_fail_burst", title: "<i>Many failed logins</i>", assets: [{ assetKey: "wg", assetName: "wireguard" }], state: "open", ping: true, openedAt: Date.now() - 600_000, lastEventAt: Date.now() - 60_000, closedAt: null, closeReason: null, unknownReason: null, notification: "sent", wayKey: null }]
+        : [];
+      return jsonResponse({ available: true, reason: null, fetchedAt: new Date().toISOString(), lastGoodAt: new Date().toISOString(), engine: { items, page: 1, pageSize: 200, total: items.length } });
+    }
+    if (path === "/api/v2/security/incidents/00000000-0000-4000-8000-000000000001") {
+      return jsonResponse({ available: true, reason: null, fetchedAt: new Date().toISOString(), lastGoodAt: new Date().toISOString(), engine: { id: "00000000-0000-4000-8000-000000000001", title: "Many failed logins", state: "open", assets: [], timeline: [] } });
+    }
+    if (path === "/api/v2/security/detection/status") {
+      return jsonResponse({ available: true, reason: null, fetchedAt: new Date().toISOString(), lastGoodAt: new Date().toISOString(), engine: { sources: [{ name: "alerts", state: "ok", reason: null, lastOkAt: Date.now() }], probes: [], wireguard: null, router: null, routerVpn: null, notify: { discord: { configured: true, lastOkAt: Date.now(), lastError: null } } } });
+    }
+    if (path.startsWith("/api/v2/security/detection/events?")) {
+      return jsonResponse({ available: true, reason: null, fetchedAt: new Date().toISOString(), lastGoodAt: new Date().toISOString(), engine: { items: [], page: 1, pageSize: 200, total: 0 } });
+    }
     return jsonResponse({ code: "NOT_FOUND", message: "Unexpected test route." }, 404);
   }, "infrastructure-workspace");
 
@@ -3485,6 +3511,21 @@ async function infrastructureWorkspaceContract() {
   assert.match(securityRoot.innerHTML, /&lt;b&gt;caddy&lt;\/b&gt;/u, "engine text must be escaped in the Security workspace");
   assert.match(securityRoot.innerHTML, /Alerts are off/u);
   assert.ok(environment.requestLog.some(({ path }) => path === "/api/v2/security/holds"), "the Security Overview must read the holds");
+  await waitFor(() => securityRoot.innerHTML.includes("data-security-action=\"go-incidents\""), "Security Overview incidents line");
+  assert.match(securityRoot.innerHTML, /1 open incident<\/strong>, 1 notified/u, "the Overview shows the open-incidents line");
+
+  // Inside Security, #incidents is Security's own Incidents page.
+  environment.location.hash = "#/incidents";
+  await environment.dispatchWindow("hashchange", { type: "hashchange" });
+  await waitFor(() => securityRoot.innerHTML.includes("sec-page--incidents"), "Security Incidents page from #incidents");
+  assert.match(environment.main.innerHTML, /data-security-route="security-incidents"/u, "#incidents in Security resolves to security-incidents");
+  assert.equal(environment.elements.get("#page-eyebrow").textContent, "Security");
+  assert.equal(environment.elements.get("#page-title").textContent, "Incidents");
+  assert.match(securityRoot.innerHTML, /&lt;i&gt;Many failed logins&lt;\/i&gt;/u, "incident titles are escaped");
+  assert.ok(environment.requestLog.some(({ path }) => path === "/api/v2/security/detection/status"), "the Incidents page reads the detection status");
+  environment.location.hash = "#/overview";
+  await environment.dispatchWindow("hashchange", { type: "hashchange" });
+  await waitFor(() => /data-security-route="overview"/u.test(environment.main.innerHTML), "Security Overview again");
 
   const mediaWorkspaceSwitch = environment.workspaceButtons.find((button) => button.dataset.workspace === "media");
   mediaWorkspaceSwitch.closest = (selector) => selector === "[data-action]" ? mediaWorkspaceSwitch : null;
@@ -3493,6 +3534,21 @@ async function infrastructureWorkspaceContract() {
   assert.equal(environment.intervalCallbacks.length, intervalsBeforeSecurity + 1, "the Security workspace schedules exactly one plan poll");
   // The fake clearInterval is a no-op; drop the Security poll the workspace
   // switch cleared so later steps still drive the monitor poll.
+  environment.intervalCallbacks.splice(intervalsBeforeSecurity);
+
+  // In Media, #incidents keeps meaning Health; #security-incidents switches
+  // to Security, since only Security owns that route.
+  environment.location.hash = "#/incidents";
+  await environment.dispatchWindow("hashchange", { type: "hashchange" });
+  assert.equal(environment.elements.get("#page-eyebrow").textContent, "Media");
+  assert.equal(environment.elements.get("#page-title").textContent, "Health", "#incidents in Media stays Health");
+  environment.location.hash = "#/security-incidents";
+  await environment.dispatchWindow("hashchange", { type: "hashchange" });
+  await waitFor(() => securityRoot.innerHTML.includes("sec-page--incidents"), "Security Incidents from Media");
+  assert.equal(environment.localStorageValues.get("helmsman.workspace"), "security", "#security-incidents switches to Security");
+  assert.equal(environment.elements.get("#page-eyebrow").textContent, "Security");
+  await environment.dispatchDocument("click", { target: mediaWorkspaceSwitch });
+  await waitFor(() => environment.elements.get("#page-eyebrow").textContent === "Media", "Media again");
   environment.intervalCallbacks.splice(intervalsBeforeSecurity);
 
   environment.sidebarToggle.closest = (selector) => selector === "[data-action]" ? environment.sidebarToggle : null;
@@ -3539,6 +3595,13 @@ async function infrastructureWorkspaceContract() {
   assert.match(environment.monitorNodes.infrastructureText.textContent, /pending/u, "an empty current Overview must not borrow the global monitor timestamp");
   assert.equal(environment.elements.get("#monitor-summary").markupWrites, 0, "workspace switching must preserve the monitor summary DOM");
   snapshot.infrastructure.targets = [];
+
+  // In Infrastructure, #incidents stays its own Incident center.
+  environment.location.hash = "#/incidents";
+  await environment.dispatchWindow("hashchange", { type: "hashchange" });
+  assert.equal(environment.elements.get("#page-eyebrow").textContent, "Infrastructure");
+  assert.match(environment.main.innerHTML, /Incident center/u, "#incidents in Infrastructure stays the Incident center");
+  assert.doesNotMatch(environment.main.innerHTML, /data-security-root/u);
 
   environment.location.hash = "#/services";
   await environment.dispatchWindow("hashchange", { type: "hashchange" });

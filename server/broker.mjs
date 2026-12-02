@@ -67,7 +67,7 @@ import {
 import { generateSecretToken, hashToken, StateStore, tokenMatches } from "./state.mjs";
 import { anySignal } from "./abort-signals.mjs";
 
-const DEFAULT_VERSION = "1.22.0";
+const DEFAULT_VERSION = "1.23.0";
 const requestedVersion = String(process.env.HELMSMAN_VERSION || DEFAULT_VERSION);
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/u.test(requestedVersion)
   ? requestedVersion
@@ -3700,7 +3700,9 @@ export async function createBroker(options = {}) {
       readSecurity: {
         configured: () => controlPlane.securityConfigured(),
         plan: () => controlPlane.readSecurityRoute("plan"),
-        item: (id) => controlPlane.readSecurityRoute("planItem", { id, page: 1, pageSize: 20 })
+        item: (id) => controlPlane.readSecurityRoute("planItem", { id, page: 1, pageSize: 20 }),
+        incidents: () => controlPlane.readSecurityRoute("incidents", { state: "open", page: 1, pageSize: 200 }),
+        detectionStatus: () => controlPlane.readSecurityRoute("detectionStatus")
       },
       manual: () => manual?.get?.().markdown || "",
       events: (query) => eventJournal.query(query),

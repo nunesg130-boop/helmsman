@@ -800,8 +800,161 @@ function securityEngine(routeId, parameters = {}) {
     };
     case "asset": return securityAsset(parameters.key, now, computedAt);
     case "vulnerabilities": return securityVulnerabilities(parameters, items, computedAt);
+    case "incidents": return securityIncidentList(parameters, now);
+    case "incident": {
+      const incident = securityIncidents(now).find((entry) => entry.id === parameters.id);
+      return incident ? securityIncidentDetail(incident, now) : null;
+    }
+    case "detectionStatus": return securityDetectionStatus(now, computedAt);
+    case "detectionEvents": return securityDetectionEvents(parameters, now);
     default: return null;
   }
+}
+
+// Incidents, shaped like the engine's /api/v1/incidents. Ids are fixed so the
+// demo is repeatable; times are relative to now.
+const SECURITY_MINUTE = 60_000;
+const SECURITY_HOUR = 3_600_000;
+const incidentId = (n) => `5ec00000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const demoAsset = (target) => ({ assetKey: target.assetKey, assetName: target.assetName });
+
+function securityIncidents(now) {
+  const { db, media, files, proxy, dns, nas } = SECURITY_TARGETS;
+  const base = { closedAt: null, closeReason: null, unknownReason: null };
+  const entry = (at, kind, assetName, summary) => ({ at, kind, assetName, summary });
+  const notified = (at, channel = "discord") => entry(at, "notify_sent", null, `notification sent (${channel})`);
+  return [
+    {
+      ...base, id: incidentId(1), kind: "login_burst", title: "Many failed logins", assets: [demoAsset(db), demoAsset(media)],
+      state: "open", ping: true, openedAt: now - 50 * SECURITY_MINUTE, lastEventAt: now - 4 * SECURITY_MINUTE, notification: "sent",
+      timeline: [
+        entry(now - 50 * SECURITY_MINUTE, "auth_fail", db.assetName, "failed login for admin"),
+        entry(now - 49 * SECURITY_MINUTE, "auth_fail", db.assetName, "failed login for admin"),
+        entry(now - 47 * SECURITY_MINUTE, "auth_fail", media.assetName, "failed login for deploy"),
+        entry(now - 46 * SECURITY_MINUTE, "login_burst", db.assetName, "14 failed logins"),
+        notified(now - 46 * SECURITY_MINUTE + 5_000),
+        entry(now - 4 * SECURITY_MINUTE, "login_burst", media.assetName, "9 failed logins")
+      ]
+    },
+    {
+      ...base, id: incidentId(2), kind: "new_port", title: "New listening port", assets: [demoAsset(files)],
+      state: "open", ping: false, openedAt: now - 3 * SECURITY_HOUR, lastEventAt: now - 3 * SECURITY_HOUR,
+      unknownReason: "The engine has no baseline of this machine's ports yet, so it cannot tell whether this one is new.", notification: "none",
+      timeline: [entry(now - 3 * SECURITY_HOUR, "new_port", files.assetName, "new listening ports")]
+    },
+    {
+      ...base, id: incidentId(3), kind: "new_way_in", title: "New public way in", assets: [demoAsset(proxy)],
+      state: "open", ping: true, openedAt: now - 9 * SECURITY_HOUR, lastEventAt: now - 9 * SECURITY_HOUR, notification: "sent",
+      wayKey: "caddy:staging.helmsman-demo.test:/",
+      timeline: [
+        entry(now - 9 * SECURITY_HOUR, "new_way_in", proxy.assetName, "route caddy:staging.helmsman-demo.test:/"),
+        notified(now - 9 * SECURITY_HOUR + 4_000)
+      ]
+    },
+    {
+      ...base, id: incidentId(4), kind: "new_port", title: "New listening port", assets: [demoAsset(dns)],
+      state: "accepted", ping: true, openedAt: now - 2 * SECURITY_DAY, lastEventAt: now - 2 * SECURITY_DAY,
+      closedAt: now - 2 * SECURITY_DAY + SECURITY_HOUR, closeReason: "accepted: testing a new service", notification: "sent",
+      timeline: [entry(now - 2 * SECURITY_DAY, "new_port", dns.assetName, "new listening ports"), notified(now - 2 * SECURITY_DAY + 3_000)]
+    },
+    {
+      ...base, id: incidentId(5), kind: "off_hours_login", title: "Login during quiet hours", assets: [demoAsset(nas)],
+      state: "closed", ping: true, openedAt: now - 1 * SECURITY_DAY - 6 * SECURITY_HOUR, lastEventAt: now - 1 * SECURITY_DAY - 6 * SECURITY_HOUR,
+      closedAt: now - 1 * SECURITY_DAY - 5 * SECURITY_HOUR, closeReason: "quiet", notification: "sent",
+      timeline: [entry(now - 1 * SECURITY_DAY - 6 * SECURITY_HOUR, "off_hours_login", nas.assetName, "login for backup"), notified(now - 1 * SECURITY_DAY - 6 * SECURITY_HOUR + 3_000)]
+    },
+    {
+      ...base, id: incidentId(6), kind: "dns_answers", title: "DNS not answering", assets: [demoAsset(dns)],
+      state: "closed", ping: true, openedAt: now - 3 * SECURITY_DAY, lastEventAt: now - 3 * SECURITY_DAY + 20 * SECURITY_MINUTE,
+      closedAt: now - 3 * SECURITY_DAY + 25 * SECURITY_MINUTE, closeReason: "cleared", notification: "sent",
+      timeline: [entry(now - 3 * SECURITY_DAY, "dns_answers", dns.assetName, "DNS not answering"), notified(now - 3 * SECURITY_DAY + 3_000)]
+    },
+    {
+      ...base, id: incidentId(7), kind: "new_way_in", title: "New public way in", assets: [demoAsset(proxy)],
+      state: "closed", ping: true, openedAt: now - 4 * SECURITY_DAY, lastEventAt: now - 4 * SECURITY_DAY,
+      closedAt: now - 3 * SECURITY_DAY - 12 * SECURITY_HOUR, closeReason: "route gone", notification: "failed", wayKey: "caddy:old.helmsman-demo.test:/",
+      timeline: [entry(now - 4 * SECURITY_DAY, "new_way_in", proxy.assetName, "route caddy:old.helmsman-demo.test:/"), entry(now - 4 * SECURITY_DAY + 2_000, "notify_failed", null, "notification failed (discord)")]
+    },
+    {
+      ...base, id: incidentId(8), kind: "success_after_failures", title: "Login succeeded after failures", assets: [demoAsset(db)],
+      state: "closed", ping: true, openedAt: now - 5 * SECURITY_DAY, lastEventAt: now - 5 * SECURITY_DAY + 2 * SECURITY_MINUTE,
+      closedAt: now - 5 * SECURITY_DAY + 2 * SECURITY_HOUR, closeReason: "confirmed by owner", notification: "sent",
+      timeline: [
+        entry(now - 5 * SECURITY_DAY, "auth_fail", db.assetName, "failed login for admin"),
+        entry(now - 5 * SECURITY_DAY + 2 * SECURITY_MINUTE, "success_after_failures", db.assetName, "login for admin after 3 failures"),
+        notified(now - 5 * SECURITY_DAY + 2 * SECURITY_MINUTE + 3_000)
+      ]
+    },
+    {
+      ...base, id: incidentId(9), kind: "rootkit", title: "Rootkit check warning", assets: [demoAsset(media)],
+      state: "closed", ping: true, openedAt: now - 6 * SECURITY_DAY, lastEventAt: now - 6 * SECURITY_DAY,
+      closedAt: now - 5 * SECURITY_DAY - 20 * SECURITY_HOUR, closeReason: "cleared", notification: "sent",
+      timeline: [entry(now - 6 * SECURITY_DAY, "rootkit", media.assetName, "rootkit check warning"), notified(now - 6 * SECURITY_DAY + 3_000)]
+    }
+  ];
+}
+
+const pageOf = (items, parameters) => {
+  const page = Math.max(1, Number.parseInt(parameters.page ?? "1", 10) || 1);
+  const pageSize = Math.min(200, Math.max(1, Number.parseInt(parameters.pageSize ?? "50", 10) || 50));
+  return { items: items.slice((page - 1) * pageSize, page * pageSize), page, pageSize, total: items.length };
+};
+
+const incidentSummary = ({ timeline, ...rest }) => rest;
+
+function securityIncidentList(parameters, now) {
+  const all = securityIncidents(now).filter((incident) => !parameters.state || incident.state === parameters.state);
+  const page = pageOf(all, parameters);
+  return { ...page, items: page.items.map(incidentSummary) };
+}
+
+function securityIncidentDetail(incident, now) {
+  return { ...incident, timeline: [...incident.timeline].sort((a, b) => a.at - b.at) };
+}
+
+function securityDetectionStatus(now, computedAt) {
+  const ok = (name, reason = "reading normally") => ({ name, state: "ok", reason, lastOkAt: computedAt });
+  return {
+    sources: [
+      ok("alerts"),
+      ok("dns"),
+      ok("cloudflare"),
+      { name: "caddy", state: "unknown", reason: "no successful read for 95 min: the proxy's admin address did not answer", lastOkAt: now - 95 * SECURITY_MINUTE }
+    ],
+    probes: [
+      { name: "dns.answers", state: "ok", reason: "passing", lastOkAt: computedAt },
+      { name: "dns.blocking", state: "ok", reason: "passing", lastOkAt: computedAt }
+    ],
+    wireguard: {
+      state: "ok",
+      reason: null,
+      peers: [{ key: "k3Qp9xA1", lastHandshakeAgoS: 42 }, { key: "Zr7mT0cV", lastHandshakeAgoS: 118 }],
+      lastOkAt: computedAt
+    },
+    router: { state: "unknown", reason: "the router can't be read" },
+    routerVpn: { state: "unknown", reason: "the router's own WireGuard can't be read" },
+    notify: {
+      homeAssistant: { configured: false, lastOkAt: null, lastError: null },
+      discord: { configured: true, lastOkAt: now - 46 * SECURITY_MINUTE, lastError: null }
+    }
+  };
+}
+
+function securityDetectionEvents(parameters, now) {
+  const { db, media, proxy, nas } = SECURITY_TARGETS;
+  const dayOf = (at) => new Date(at).toISOString().slice(0, 10);
+  const event = (n, ago, kind, target, summary) => ({ id: `de700000-0000-4000-8000-${String(n).padStart(12, "0")}`, at: now - ago, kind, assetKey: target.assetKey, assetName: target.assetName, summary });
+  const all = [
+    event(1, 20 * SECURITY_MINUTE, "auth_success", db, "login for deploy"),
+    event(2, 2 * SECURITY_HOUR, "auth_fail", media, "failed login for admin"),
+    { at: now - 3 * SECURITY_HOUR, kind: "file_change", assetKey: nas.assetKey, assetName: nas.assetName, day: dayOf(now - 3 * SECURITY_HOUR), count: 37 },
+    event(3, 7 * SECURITY_HOUR, "auth_success", proxy, "login for backup"),
+    { at: now - SECURITY_DAY - 2 * SECURITY_HOUR, kind: "file_change", assetKey: db.assetKey, assetName: db.assetName, day: dayOf(now - SECURITY_DAY - 2 * SECURITY_HOUR), count: 12 },
+    event(4, 2 * SECURITY_DAY, "auth_fail", db, "failed login for admin"),
+    event(5, 6 * SECURITY_DAY, "port_change", media, "new listening ports")
+  ];
+  const days = Math.min(7, Math.max(1, Number.parseInt(parameters.days ?? "7", 10) || 7));
+  return pageOf(all.filter(({ at }) => at >= now - days * SECURITY_DAY), parameters);
 }
 
 // One machine's detail, shaped like the engine's /api/v1/assets/{key}.
@@ -1289,7 +1442,10 @@ async function takeSecurityDown(broker) {
     ["assets", { page: "1", pageSize: "200" }],
     ["exposure", {}],
     ["images", {}],
-    ["unknowns", { page: "1", pageSize: "200" }]
+    ["unknowns", { page: "1", pageSize: "200" }],
+    ["incidents", { state: "open", page: "1", pageSize: "200" }],
+    ["detectionStatus", {}],
+    ["detectionEvents", { days: "7", page: "1", pageSize: "200" }]
   ];
   for (const [routeId, parameters] of reads) {
     const result = await broker.controlPlane.readSecurityRoute(routeId, parameters);
