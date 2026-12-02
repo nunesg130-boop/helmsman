@@ -236,12 +236,13 @@ function detectionCard(statusResponse, now) {
   if (shown(engine.routerVpn)) items.push(detectRow("Router VPN", stateChip(engine.routerVpn, { router: true })));
   const notify = engine.notify && typeof engine.notify === "object" ? engine.notify : null;
   if (notify) for (const name of Object.keys(notify)) items.push(channelRow(name, notify[name], now));
-  const stale = statusResponse.available === false
-    ? `<p class="sec-muted">${escapeHtml(`Detection status may be out of date: last read ${securityClock(securityTime(statusResponse.lastGoodAt) ?? securityTime(statusResponse.fetchedAt), now)}.`)}</p>`
-    : "";
+  // Cached status sits under the outage banner with its last-good time.
+  const stale = statusResponse.available === false ? outageBanner(statusResponse, null, now) : "";
   return `<section class="sec-card" data-security-section="detection"><h3>Detection</h3>${stale}${items.length ? `<ul class="sec-list sec-detect">${items.join("")}</ul>` : `<p class="sec-muted">The engine lists nothing it watches.</p>`}</section>`;
 }
 
+// Only from a current status read: cached blindness is shown, if at all, in
+// the Detection card under its own outage banner.
 function blindBanner(health, now) {
   if (!health.blind.length) return "";
   const sentences = health.blind.map((source) => (source.lastOkAt === null
@@ -257,11 +258,11 @@ function emptyOpenText(statusResponse, health) {
   return "No open incidents that the engine can see.";
 }
 
-function sectionBody(response, render, { what, empty }) {
+function sectionBody(response, render, { what, empty, now }) {
   if (!response) return `<p class="sec-muted">Loading ${escapeHtml(what)}…</p>`;
   const engine = engineOf(response);
   if (!engine || !Array.isArray(engine.items)) return `<p class="sec-muted">${escapeHtml(`${what.charAt(0).toUpperCase()}${what.slice(1)}: unknown. The engine didn't answer.`)}</p>`;
-  const stale = response.available === false ? `<p class="sec-muted">These may be out of date.</p>` : "";
+  const stale = response.available === false ? outageBanner(response, null, now) : "";
   return `${stale}${render(engine, empty)}`;
 }
 
@@ -333,7 +334,7 @@ export function renderSecurityIncidents(view = {}) {
   const openList = rows(engine.items, (incident) => incidentRow(incident, health, now), emptyOpenText(view.status, health));
 
   const accepted = detailsSection(SECTION_IDS.accepted, countTitle("Accepted", view.accepted),
-    sectionBody(view.accepted, (body, empty) => rows(body.items, (incident) => incidentRow(incident, health, now), empty), { what: "accepted incidents", empty: "No accepted incidents." }),
+    sectionBody(view.accepted, (body, empty) => rows(body.items, (incident) => incidentRow(incident, health, now), empty), { what: "accepted incidents", empty: "No accepted incidents.", now }),
     { open: expanded.has(SECTION_IDS.accepted) });
   const closed = detailsSection(SECTION_IDS.closed, "Closed",
     sectionBody(view.closed, (body, empty) => {
@@ -341,15 +342,15 @@ export function renderSecurityIncidents(view = {}) {
         ? `<button class="button button--small" type="button" data-security-action="incidents-more">Show more</button>`
         : "";
       return `${rows(body.items, (incident) => incidentRow(incident, health, now, { closed: true }), empty)}${moreButton}`;
-    }, { what: "closed incidents", empty: "No closed incidents." }),
+    }, { what: "closed incidents", empty: "No closed incidents.", now }),
     { open: expanded.has(SECTION_IDS.closed) });
   const events = detailsSection(SECTION_IDS.events, "Low-priority events (7 days)",
-    sectionBody(view.events, (body) => eventsBody(body, now), { what: "low-priority events", empty: "" }),
+    sectionBody(view.events, (body) => eventsBody(body, now), { what: "low-priority events", empty: "", now }),
     { open: expanded.has(SECTION_IDS.events) });
 
   return `<div class="sec-page sec-page--incidents">
     ${header(open)}
-    ${outage || blindBanner(health, now)}
+    ${outage || (health.known ? blindBanner(health, now) : "")}
     <section class="sec-card" data-security-section="open-incidents" aria-labelledby="sec-open-incidents-title">
       <h3 id="sec-open-incidents-title">${escapeHtml(isNumber(count) ? `Open (${count})` : "Open")}</h3>
       ${cut ? `<p class="sec-muted">${escapeHtml(`The list is cut short: ${cut}.`)}</p>` : ""}

@@ -364,6 +364,45 @@ test("Overview line with last-good only or nothing ever", () => {
   assert.equal(renderIncidentsOverviewLine({ open: { available: false, reason: "NOT_CONFIGURED", engine: null }, status: null, now: NOW }), "", "nothing without an engine connected");
 });
 
+test("open fresh, status cached with last-good: Detection rows sit under the outage banner, no blind banner, no all-clear", () => {
+  const cachedAt = NOW - 40 * MINUTE;
+  const cached = (overrides) => status(overrides, { available: false, reason: "UNREACHABLE", lastGoodAt: ISO(cachedAt), fetchedAt: ISO(NOW) });
+  for (const statusResponse of [cached({}), cached({ sources: withSource("alerts", { state: "unknown", reason: "x", lastOkAt: NOW - 50 * MINUTE }) })]) {
+    const html = renderSecurityIncidents({ open: list([]), status: statusResponse, now: NOW });
+    const page = plain(html);
+    assert.doesNotMatch(page, /All detection sources are reporting/u);
+    assert.doesNotMatch(page, /An empty list here/u, "no blind banner from cached status");
+    assert.match(page, /No open incidents that the engine can see\./u);
+    const detection = html.slice(html.lastIndexOf("<", html.indexOf("data-security-section=\"detection\"")));
+    const banner = `Security engine not reporting since ${securityClock(cachedAt, NOW)}. Everything below may be out of date.`;
+    assert.ok(plain(detection).startsWith(`Detection ${banner}`), plain(detection).slice(0, 200));
+    assert.ok(plain(detection).indexOf(banner) < plain(detection).indexOf("Reporting"), "cached rows come after the banner");
+    assert.match(detection, /class="sec-banner" role="status"/u);
+  }
+  assert.equal(plain(renderIncidentsOverviewLine({ open: list([]), status: cached({}), now: NOW })), "No open incidents; detection status unknown ›");
+});
+
+test("collapsed sections with cached data show the outage banner with their last-good time", () => {
+  const cachedAt = NOW - 25 * MINUTE;
+  const stale = (engine) => response(engine, { available: false, reason: "UNREACHABLE", lastGoodAt: ISO(cachedAt) });
+  const html = renderSecurityIncidents({
+    open: list([]),
+    status: status(),
+    accepted: stale({ items: [incident(5, { state: "accepted", closeReason: "accepted: backup job" })], page: 1, pageSize: 50, total: 1 }),
+    closed: stale({ items: [incident(6, { state: "closed", closedAt: NOW - 30 * MINUTE, closeReason: "quiet" })], page: 1, pageSize: 50, total: 1 }),
+    events: stale({ items: [{ id: "e1", at: NOW - 30 * MINUTE, kind: "auth_fail", assetName: "nas", summary: "failed login" }], page: 1, pageSize: 200, total: 1 }),
+    expanded: new Set(["incidents-accepted", "incidents-closed", "incidents-events"]),
+    now: NOW
+  });
+  const banner = `Security engine not reporting since ${securityClock(cachedAt, NOW)}. Everything below may be out of date.`;
+  for (const id of ["incidents-accepted", "incidents-closed", "incidents-events"]) {
+    const start = html.indexOf(`data-security-section="${id}"`);
+    const section = plain(html.slice(start, html.indexOf("</details>", start)));
+    assert.ok(section.includes(banner), `${id}: ${section}`);
+  }
+  assert.doesNotMatch(plain(html), /These may be out of date/u);
+});
+
 test("unavailable with last-good: outage banner + rows; nothing ever: banner alone, no list", () => {
   const cached = list([incident(1)]);
   cached.available = false;
