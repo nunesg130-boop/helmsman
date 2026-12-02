@@ -133,7 +133,7 @@ test("way keys are shown in plain words", () => {
   assert.equal(wayKeyText("tunnel-route:abc-123:shop.example.com:/admin"), "Tunnel route shop.example.com/admin");
   assert.equal(wayKeyText("caddy:shop.example.com:/api"), "Caddy shop.example.com/api");
   assert.equal(wayKeyText("other:thing"), "other:thing");
-  const page = plain(renderSecurityIncidents({ open: list([incident(1, { kind: "new_route", title: "New public route", wayKey: "caddy:shop.example.com:/api" })]), status: status(), now: NOW }));
+  const page = plain(renderSecurityIncidents({ open: list([incident(1, { kind: "new_way_in", title: "New public way in", wayKey: "caddy:shop.example.com:/api" })]), status: status(), now: NOW }));
   assert.match(page, /Caddy shop\.example\.com\/api/u);
 });
 
@@ -463,6 +463,17 @@ test("the page has collapsed Accepted, Closed and Low-priority sections that loa
   assert.match(page, /Accepted: backup job/u);
   assert.match(page, /Closed: no new alerts for the quiet period/u);
   assert.ok(page.includes(`closed ${securityClock(NOW - 5 * MINUTE, NOW)}`));
+
+  const unknownTimes = plain(renderSecurityIncidents({
+    open: list([incident(7, { openedAt: null })]),
+    status: status(),
+    closed: list([incident(8, { state: "closed", closedAt: null, closeReason: "quiet" })]),
+    expanded: new Set(["incidents-closed"]),
+    now: NOW
+  }));
+  assert.match(unknownTimes, /closed at an unknown time/u);
+  assert.match(unknownTimes, /opened at an unknown time/u);
+  assert.doesNotMatch(unknownTimes, /(?:closed|opened) an unknown time/u);
   assert.match(opened, /data-security-action="incidents-more"/u, "Show more while the engine has more");
   assert.match(page, /Show more/u);
   assert.match(page, /No low-priority events in the last 7 days\./u);
@@ -540,10 +551,10 @@ test("incident detail shows the fields, notification and the right admin sentenc
   assert.match(page, /You can accept it on the engine's admin page\./u);
   assert.doesNotMatch(page, /I added this/u);
 
-  const route = plain(renderIncidentDetail({ detail: response({ ...incident(2, { kind: "new_route", title: "New public route", wayKey: "tunnel:abc" }), timeline: [] }), now: NOW }));
+  const route = plain(renderIncidentDetail({ detail: response({ ...incident(2, { kind: "new_way_in", title: "New public way in", wayKey: "tunnel:abc" }), timeline: [] }), now: NOW }));
   assert.match(route, /Confirm it on the engine's admin page with I added this\./u);
   assert.match(route, /Cloudflare tunnel abc/u);
-  const routeHtml = renderIncidentDetail({ detail: response({ ...incident(2, { kind: "new_route", wayKey: "tunnel:abc" }), timeline: [] }), now: NOW });
+  const routeHtml = renderIncidentDetail({ detail: response({ ...incident(2, { kind: "new_way_in", wayKey: "tunnel:abc" }), timeline: [] }), now: NOW });
   assert.match(routeHtml, /<strong>I added this<\/strong>/u);
 
   const closed = plain(renderIncidentDetail({ detail: response({ ...incident(3, { state: "closed", closedAt: NOW - 5 * MINUTE, closeReason: "confirmed by owner" }), timeline: [] }), now: NOW }));

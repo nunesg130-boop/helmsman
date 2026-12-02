@@ -165,13 +165,16 @@ export function renderIncidentsOverviewLine({ open, status, now = Date.now() } =
 
 // --------------------------------------------------------- fragments --
 
+// "closed 3:04 PM", or "closed at an unknown time" when the engine gave none.
+function atTime(value, now) {
+  return securityTime(value) === null ? "at an unknown time" : securityClock(value, now);
+}
+
 function incidentRow(incident, health, now, { closed = false } = {}) {
   const badge = notificationBadge(incident, health);
   const way = wayKeyText(incident?.wayKey);
   const reason = closeReasonText(incident?.closeReason);
-  const when = closed
-    ? `closed ${securityClock(incident?.closedAt, now)}`
-    : `opened ${securityClock(incident?.openedAt, now)}`;
+  const when = `${closed ? "closed" : "opened"} ${atTime(closed ? incident?.closedAt : incident?.openedAt, now)}`;
   return `<li><button class="sec-item" type="button" data-security-action="open-incident" data-security-incident="${escapeHtml(incident?.id)}">
     <span class="sec-item__main">
       <strong class="sec-item__label">${escapeHtml(text(incident?.title, "Incident"))}</strong>

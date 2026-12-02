@@ -744,15 +744,19 @@ test("the incidents page polls open incidents and status every SECURITY_POLL_MS 
   environment.controller.unmount();
 });
 
-test("collapsed sections load only when opened; Closed shows more in pages of 50", async () => {
+test("collapsed sections load only when opened, again on every open and poll; Closed shows more in pages of 50", async () => {
   const closedPage = (page) => incidentList(
     Array.from({ length: page === 1 ? 50 : 20 }, (_, index) => incident(100 + (page - 1) * 50 + index, { state: "closed", closedAt: NOW - MINUTE, closeReason: "quiet" })),
     70, page, 50
   );
+  let acceptedDown = false;
   const { api, calls } = routingApi([
     [isGet(OPEN_PATH), () => incidentList([])],
     [isGet(STATUS_PATH), () => detectionStatus()],
-    [isGet("/api/v2/security/incidents?state=accepted&page=1&pageSize=200"), () => incidentList([incident(9, { state: "accepted", closeReason: "accepted: backup job" })])],
+    [isGet("/api/v2/security/incidents?state=accepted&page=1&pageSize=200"), () => {
+      if (acceptedDown) throw apiError(502, "UNREACHABLE", "down");
+      return incidentList([incident(9, { state: "accepted", closeReason: "accepted: backup job" })]);
+    }],
     [isGet("/api/v2/security/incidents?state=closed&page=1&pageSize=50"), () => closedPage(1)],
     [isGet("/api/v2/security/incidents?state=closed&page=2&pageSize=50"), () => closedPage(2)],
     [isGet("/api/v2/security/detection/events?days=7&page=1&pageSize=200"), () => fresh({ items: [], page: 1, pageSize: 200, total: 0 })]
@@ -768,7 +772,8 @@ test("collapsed sections load only when opened; Closed shows more in pages of 50
   environment.toggle("incidents-accepted", false);
   environment.toggle("incidents-accepted", true);
   await flush();
-  assert.equal(calls.filter(({ path }) => path.includes("state=accepted")).length, 1, "a section loads once, the first time it opens");
+  assert.equal(calls.filter(({ path }) => path.includes("state=accepted")).length, 2, "a section is read again every time it opens");
+  assert.match(environment.root.markup, /Accepted: backup job/u);
 
   environment.toggle("incidents-closed", true);
   await flush();
@@ -783,11 +788,38 @@ test("collapsed sections load only when opened; Closed shows more in pages of 50
   await flush();
   assert.match(environment.root.markup, /No low-priority events in the last 7 days\./u);
 
-  // A poll refreshes only the open list and status, not the folds.
+  // A poll re-reads the open list, status and every expanded fold; Closed
+  // starts again at page 1.
   const before = calls.length;
   [...environment.timers.values()][0].callback();
   await flush();
-  assert.deepEqual(calls.slice(before).map(({ path }) => path).sort(), [OPEN_PATH, STATUS_PATH].sort());
+  assert.deepEqual(calls.slice(before).map(({ path }) => path).sort(), [
+    OPEN_PATH,
+    STATUS_PATH,
+    "/api/v2/security/incidents?state=accepted&page=1&pageSize=200",
+    "/api/v2/security/incidents?state=closed&page=1&pageSize=50",
+    "/api/v2/security/detection/events?days=7&page=1&pageSize=200"
+  ].sort());
+  assert.equal((environment.root.markup.match(/data-security-action="open-incident"/gu) || []).length, 51, "Closed is back to its first page");
+  assert.match(environment.root.markup, /data-security-action="incidents-more"/u);
+
+  // A failed fold re-read keeps the old data, under the outage banner.
+  acceptedDown = true;
+  [...environment.timers.values()][0].callback();
+  await flush();
+  const markup = environment.root.markup;
+  const acceptedFold = markup.slice(markup.indexOf('data-security-section="incidents-accepted"'), markup.indexOf('data-security-section="incidents-closed"'));
+  assert.match(acceptedFold, /Accepted: backup job/u);
+  assert.match(acceptedFold, /Security engine not reporting since/u);
+
+  // A closed fold is not read on a poll.
+  const quiet = calls.length;
+  environment.toggle("incidents-accepted", false);
+  environment.toggle("incidents-closed", false);
+  environment.toggle("incidents-events", false);
+  [...environment.timers.values()][0].callback();
+  await flush();
+  assert.deepEqual(calls.slice(quiet).map(({ path }) => path).sort(), [OPEN_PATH, STATUS_PATH].sort());
   environment.controller.unmount();
 });
 
@@ -841,4 +873,38 @@ test("a poll refresh keeps an open detail modal open", async () => {
   assert.match(modalElement.markup, /second entry/u, "the open detail is refreshed in place");
   assert.equal(reads(calls, detailPath), 2);
   environment.controller.unmount();
+});
+
+test("a detail that starts returning 404 during a poll says it is no longer listed, not that the engine is down", async () => {
+  const detailPath = `/api/v2/security/incidents/${UUID(1)}`;
+  let gone = false;
+  const { api } = routingApi([
+    [isGet(OPEN_PATH), () => incidentList([incident(1)])],
+    [isGet(STATUS_PATH), () => detectionStatus()],
+    [isGet(detailPath), () => (gone
+      ? { available: false, reason: "UPSTREAM_ERROR", upstreamStatus: 404, fetchedAt: ISO(NOW), lastGoodAt: null, engine: null }
+      : fresh({ ...incident(1), timeline: [{ at: NOW - MINUTE, kind: "x", assetName: "wireguard", summary: "first entry" }] }))]
+  ]);
+  const environment = fakeEnvironment({ api });
+  environment.controller.mount(environment.root, "security-incidents");
+  await flush();
+  environment.click({ securityAction: "open-incident", securityIncident: UUID(1) });
+  await flush();
+  assert.match(environment.modal.element.markup, /first entry/u);
+  gone = true;
+  [...environment.timers.values()][0].callback();
+  await flush();
+  assert.match(environment.modal.element.markup, /This incident is no longer listed by the engine\./u);
+  assert.doesNotMatch(environment.modal.element.markup, /Security engine not reporting/u);
+  environment.controller.unmount();
+});
+
+test("the overview keeps its incidents line when the plan has no engine data or hasn't been built", () => {
+  const incidentsLine = '<p class="sec-incidents-line" data-test-line>2 open incidents</p>';
+  const down = renderSecurityOverview({ plan: { available: false, reason: "UNREACHABLE", fetchedAt: null, lastGoodAt: null, engine: null }, incidentsLine, now: NOW });
+  assert.match(down, /data-test-line/u, "plan unavailable");
+  assert.match(down, /Security engine not reporting/u);
+  const never = renderSecurityOverview({ plan: plan({ computedAt: null }), incidentsLine, now: NOW });
+  assert.match(never, /data-test-line/u, "plan never computed");
+  assert.match(never, /The engine hasn't built a plan yet/u);
 });

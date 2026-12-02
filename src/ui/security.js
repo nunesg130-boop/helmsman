@@ -349,11 +349,14 @@ export function renderSecurityOverview(view = {}) {
   }
   const engine = engineOf(response);
   const banner = outageBanner(response, engine, now);
+  // The incidents line has its own reads: it shows even when the plan can't.
+  const incidentsLine = typeof view.incidentsLine === "string" ? view.incidentsLine : "";
+  const incidentsCard = incidentsLine ? `<section class="sec-card sec-summary">${incidentsLine}</section>` : "";
   if (!engine) {
-    return `<div class="sec-page">${header(null, response, now)}${banner}</div>`;
+    return `<div class="sec-page">${header(null, response, now)}${banner}${incidentsCard}</div>`;
   }
   if (!isNumber(engine.computedAt)) {
-    return `<div class="sec-page">${header(engine, response, now)}<section class="sec-card sec-never"><p>The engine hasn't built a plan yet. This is not 'nothing to do'.</p></section></div>`;
+    return `<div class="sec-page">${header(engine, response, now)}${incidentsCard}<section class="sec-card sec-never"><p>The engine hasn't built a plan yet. This is not 'nothing to do'.</p></section></div>`;
   }
 
   const marks = response.marks && typeof response.marks === "object" ? response.marks : null;
@@ -381,7 +384,7 @@ export function renderSecurityOverview(view = {}) {
     ${header(engine, response, now)}
     ${banner}
     <section class="sec-card sec-summary">
-      ${typeof view.incidentsLine === "string" ? view.incidentsLine : ""}
+      ${incidentsLine}
       <p class="sec-count-line">${escapeHtml(countLine)}</p>
       <p class="sec-posture">${escapeHtml(postureLine(engine.posture))}</p>
       ${marks ? "" : `<p class="sec-muted">Can't show your done marks right now.</p>`}
@@ -795,14 +798,16 @@ export function createSecurityController(deps) {
     if (state.route === "in-depth" && state.section === section) render();
   }
 
-  // The Incidents page polls only the open list and detection status; the
-  // collapsed sections keep what they loaded when opened.
+  // The Incidents page polls the open list, detection status and every
+  // expanded section; a collapsed section is read again when it opens.
   async function loadIncidents() {
     if (state.loadingIncidents) return state.loadingIncidents;
     state.loadingIncidents = (async () => {
+      const folds = [...state.expanded].filter((id) => Object.hasOwn(INCIDENT_FOLDS, id)).map((id) => loadFold(id));
       const [open, status] = await Promise.all([read(SECURITY_OPEN_INCIDENTS_PATH), read(STATUS_PATH)]);
       state.incidents.open = keepLast(open, state.incidents.open);
       state.incidents.status = keepLast(status, state.incidents.status);
+      await Promise.all(folds);
     })();
     try {
       await state.loadingIncidents;
@@ -813,9 +818,12 @@ export function createSecurityController(deps) {
     refreshDetail();
   }
 
+  // Every open and every poll reads the section again. The old answer stays
+  // on screen while the read runs; a failed read keeps it, marked unavailable,
+  // under the outage banner. A good Closed read starts again at page 1.
   async function loadFold(id) {
     const fold = INCIDENT_FOLDS[id];
-    if (!fold || state.incidents[fold.key]?.engine || state.loadingFolds.has(id)) return;
+    if (!fold || state.loadingFolds.has(id)) return;
     state.loadingFolds.add(id);
     let result;
     try {
@@ -823,8 +831,8 @@ export function createSecurityController(deps) {
     } finally {
       state.loadingFolds.delete(id);
     }
-    state.incidents[fold.key] = result;
-    if (fold.key === "closed") state.incidents.closedPage = 1;
+    state.incidents[fold.key] = keepLast(result, state.incidents[fold.key]);
+    if (fold.key === "closed" && !result?.error) state.incidents.closedPage = 1;
     if (state.route === "security-incidents") render();
   }
 
@@ -998,7 +1006,9 @@ export function createSecurityController(deps) {
     }
     const result = await read(`/api/v2/security/incidents/${encodeURIComponent(detail.id)}`);
     if (state.detail !== detail || generation !== state.generation) return;
-    detail.response = polling ? keepLast(result, detail.response) : result;
+    // The engine no longer lists it: say so, on a poll as on the first load.
+    const gone = result?.upstreamStatus === 404;
+    detail.response = polling && !gone ? keepLast(result, detail.response) : result;
     renderDetail();
   }
 
