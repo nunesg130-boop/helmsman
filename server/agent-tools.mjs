@@ -1902,11 +1902,12 @@ const SECURITY_SOURCE_LABELS = { alerts: "Wazuh alerts", dns: "DNS", cloudflare:
 // blind = configured sources whose state is "unknown"; all reporting = at
 // least one source and every one "ok".
 function securityDetectionSummary(statusResponse) {
-  if (statusResponse?.available !== true || !statusResponse.engine) return { known: false, blind: [], allReporting: false };
+  if (statusResponse?.available !== true || !statusResponse.engine) return { known: false, blind: [], failing: [], allReporting: false };
   const sources = Array.isArray(statusResponse.engine.sources) ? statusResponse.engine.sources.filter((row) => row && typeof row === "object") : [];
   return {
     known: true,
     blind: sources.filter((row) => row.state === "unknown"),
+    failing: sources.filter((row) => row.state === "issue"),
     allReporting: sources.length > 0 && sources.every((row) => row.state === "ok")
   };
 }
@@ -1920,9 +1921,18 @@ async function securityIncidentLines(context) {
     incidents = null;
   }
   if (incidents?.available !== true || !incidents.engine || !status || status.available !== true || !status.engine) {
-    const lastGood = typeof incidents?.lastGoodAt === "number" ? incidents.lastGoodAt : Date.parse(incidents?.lastGoodAt ?? "");
-    return [Number.isFinite(lastGood)
-      ? `Incidents: unknown (the engine didn't answer since ${formatTime(new Date(lastGood).toISOString(), context.timeZone)}).`
+    // The clock comes from whichever read failed; if both failed, the older.
+    const stamp = (result) => {
+      const value = typeof result?.lastGoodAt === "number" ? result.lastGoodAt : Date.parse(result?.lastGoodAt ?? "");
+      return Number.isFinite(value) ? value : null;
+    };
+    const failed = [];
+    if (incidents?.available !== true || !incidents.engine) failed.push(stamp(incidents));
+    if (!status || status.available !== true || !status.engine) failed.push(stamp(status));
+    const known = failed.filter((value) => value !== null);
+    const since = known.length ? Math.min(...known) : null;
+    return [since !== null
+      ? `Incidents: unknown (the engine didn't answer since ${formatTime(new Date(since).toISOString(), context.timeZone)}).`
       : "Incidents: unknown (the engine didn't answer)."];
   }
   const detection = securityDetectionSummary(status);
@@ -1930,21 +1940,31 @@ async function securityIncidentLines(context) {
   const total = Number.isFinite(incidents.engine.total) ? incidents.engine.total : items.length;
   const lines = [];
   if (total === 0) {
-    lines.push(detection.allReporting ? "Incidents: none open; all detection sources reporting." : "Incidents: none open.");
+    lines.push(detection.allReporting ? "Incidents: none open; all detection sources reporting." : "Incidents: none open that the engine can see.");
   } else {
     const byTitle = new Map();
+    const machines = new Set();
     for (const item of items) {
       const title = untrusted(item.title, 60) || "Unnamed incident";
       byTitle.set(title, (byTitle.get(title) || 0) + 1);
+      for (const asset of Array.isArray(item.assets) ? item.assets : []) {
+        if (typeof asset?.assetKey === "string" && asset.assetKey) machines.add(asset.assetKey);
+      }
     }
     const notified = items.filter((item) => item.notification === "sent").length;
     const kinds = [...byTitle].slice(0, 10).map(([title, count]) => `${count} ${title}`).join(", ");
-    lines.push(`Incidents: ${total} open (${notified} notified)${kinds ? `: ${kinds}` : ""}.`);
+    const on = machines.size ? ` on ${machines.size} ${machines.size === 1 ? "machine" : "machines"}` : "";
+    lines.push(`Incidents: ${total} open (${notified} notified)${on}${kinds ? `: ${kinds}` : ""}.`);
   }
   for (const row of detection.blind.slice(0, 4)) {
     const label = SECURITY_SOURCE_LABELS[row.name] || untrusted(row.name, 30) || "A source";
     const reason = untrusted(row.reason, 120);
     lines.push(`Detection: ${label} can't see${reason ? ` (${reason})` : ""}.`);
+  }
+  for (const row of detection.failing.slice(0, 4)) {
+    const label = SECURITY_SOURCE_LABELS[row.name] || untrusted(row.name, 30) || "A source";
+    const reason = untrusted(row.reason, 120);
+    lines.push(`Detection: ${label} had a failed read${reason ? ` (${reason})` : ""}.`);
   }
   return lines;
 }

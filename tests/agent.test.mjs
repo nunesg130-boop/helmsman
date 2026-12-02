@@ -2127,12 +2127,12 @@ const ALL_OK = [{ name: "alerts", state: "ok" }, { name: "dns", state: "ok" }, {
 test("security_status adds open incidents by kind", async (t) => {
   const text = await incidentsAsk(t, {
     incidents: incidentsResult([
-      { id: "i1", title: "Many failed logins", notification: "sent", state: "open" },
-      { id: "i2", title: "New listening port", notification: "none", state: "open" }
+      { id: "i1", title: "Many failed logins", notification: "sent", state: "open", assets: [{ assetKey: "a" }, { assetKey: "b" }] },
+      { id: "i2", title: "New listening port", notification: "none", state: "open", assets: [{ assetKey: "b" }, { assetKey: "c" }] }
     ]),
     detection: detectionResult(ALL_OK)
   });
-  assert.match(text, /Incidents: 2 open \(1 notified\): 1 Many failed logins, 1 New listening port\./u);
+  assert.match(text, /Incidents: 2 open \(1 notified\) on 3 machines: 1 Many failed logins, 1 New listening port\./u);
 });
 
 test("security_status names a blind source", async (t) => {
@@ -2174,4 +2174,38 @@ test("security_status never prints accounts, routes or way keys", async (t) => {
 test("security_status item detail has no incident block", async (t) => {
   const text = await incidentsAsk(t, { args: { id: SEC_ID_A }, incidents: incidentsResult([]), detection: detectionResult(ALL_OK) });
   assert.doesNotMatch(text, /Incidents:|Detection:/u);
+});
+
+test("security_status zero incidents is never all-clear unless every source reports", async (t) => {
+  const cases = {
+    blind: [{ name: "alerts", state: "ok" }, { name: "caddy", state: "unknown", reason: "no read" }],
+    issue: [{ name: "alerts", state: "ok" }, { name: "dns", state: "issue", reason: "timeout" }],
+    empty: []
+  };
+  for (const [kind, sources] of Object.entries(cases)) {
+    const text = await incidentsAsk(t, { incidents: incidentsResult([]), detection: detectionResult(sources) });
+    assert.match(text, /Incidents: none open that the engine can see\./u, kind);
+    assert.doesNotMatch(text, /none open;|all detection sources reporting/u, kind);
+  }
+  const issue = await incidentsAsk(t, { incidents: incidentsResult([]), detection: detectionResult(cases.issue) });
+  assert.match(issue, /Detection: DNS had a failed read \(timeout\)\./u);
+});
+
+test("security_status counts a single machine in the singular", async (t) => {
+  const text = await incidentsAsk(t, { incidents: incidentsResult([{ title: "New listening port", assets: [{ assetKey: "a", assetName: "zz-secret-host" }] }]), detection: detectionResult(ALL_OK) });
+  assert.match(text, /Incidents: 1 open \(0 notified\) on 1 machine: 1 New listening port\./u);
+  assert.doesNotMatch(text, /zz-secret-host/u);
+});
+
+test("security_status takes the unknown-since time from the read that failed", async (t) => {
+  const older = START - 3_600_000;
+  const down = (ms) => ({ available: false, reason: "UPSTREAM_ERROR", lastGoodAt: ms });
+  const detectionOnly = await incidentsAsk(t, { incidents: incidentsResult([]), detection: down(older) });
+  const incidentsOnly = await incidentsAsk(t, { incidents: down(older), detection: detectionResult(ALL_OK) });
+  const both = await incidentsAsk(t, { incidents: down(START), detection: down(older) });
+  const line = (text) => text.match(/Incidents: unknown.*\./u)[0];
+  assert.equal(line(detectionOnly), line(incidentsOnly), "detection-only failure uses detection's time, not incidents'");
+  assert.equal(line(both), line(incidentsOnly), "both failed: the older time");
+  const recent = await incidentsAsk(t, { incidents: down(START), detection: detectionResult(ALL_OK) });
+  assert.notEqual(line(recent), line(incidentsOnly));
 });
