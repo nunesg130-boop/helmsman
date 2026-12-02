@@ -42,7 +42,11 @@
 - Modify: `src/detection/cycle.mjs` (`recordAll`, ~line 80)
 - Modify: `src/notify/outbox.mjs` (`idsOf`, `foldHeld`)
 - Test: `tests/detection-cycle.test.mjs`, `tests/notify.test.mjs`
-- Modify: `docs/detection.md` ("When it notifies": add one sentence that a merged message is recorded on every incident it covers)
+- Modify: `docs/detection.md`, three doc fixes in the same PR:
+  - "When it notifies": one sentence that a merged message is recorded on every incident it covers.
+  - The notification title table gains `new_port` → New listening port and `wireguard_down` → WireGuard down (both exist in `src/notify/message.mjs` `TITLES`; they only show in the tab and `hs-report`, since both are tab priority).
+  - "Engine blind": replace "A source that has never succeeded counts from the time the engine started" with what `blind()` in `src/detection/blind.mjs` does: blindness counts from the later of the last successful read and the engine's start, so a restart gives every source a fresh blind period.
+  This closes the to-do "`docs/detection.md` title table and blind-from-restart wording".
 
 **Interfaces:**
 - Produces: an outbox row's `message` may carry `incidentIds: string[]` for non-summary messages; `incident_id` stays the first id (backward-compatible for old rows). `idsOf(row)` returns `row.message.incidentIds` when it's a non-empty array, else the existing behaviour.
@@ -201,7 +205,7 @@ Plus a size-cap test mirroring the existing one for `plan` (600 items → capped
   - `renderIncidentsOverviewLine({ open, status, now }) → string`
   - `renderSecurityIncidents({ open, status, accepted, closed, events, expanded, now }) → string`
   - `renderIncidentDetail({ detail, now }) → string`
-  - Constant `SOURCE_LABELS = { alerts: "Wazuh alerts", dns: "DNS", cloudflare: "Cloudflare", caddy: "Caddy" }`, `PROBE_LABELS = { dns_answers: "DNS answers", dns_blocking: "Pi-hole blocks" }` (confirm probe names from `helmsman-security/src/api/public.mjs` `DNS_PROBES`).
+  - Constant `SOURCE_LABELS = { alerts: "Wazuh alerts", dns: "DNS", cloudflare: "Cloudflare", caddy: "Caddy" }`, `PROBE_LABELS = { "dns.answers": "DNS answers", "dns.blocking": "Pi-hole blocks" }`. The keys use **dots**, exactly as the engine's `DNS_PROBES` in `src/api/public.mjs` names them. `dns_answers` / `dns_blocking` with underscores are the incident *kinds*, not probe names, and must not be used here. A probe name not in the table shows the name as sent.
 
 Copy fixed by the spec (use verbatim):
 
@@ -246,6 +250,8 @@ Copy fixed by the spec (use verbatim):
   - `"timeline shows newest first"` (engine sends oldest-first).
   - `"router and router VPN unknown are shown as the engine reports and never block the all-clear"`.
   - `"a probe or WireGuard unknown shows Can't see on its row and raises no banner"`.
+  - `"probe rows are labelled from dns.answers and dns.blocking"`: a status with `probes: [{ name: "dns.answers", state: "ok" }, { name: "dns.blocking", state: "issue", reason: "failing" }]` renders "DNS answers" Reporting and "Pi-hole blocks" Problem: failing.
+  - `"WireGuard peers show their short key and handshake age"`: peers are `{ key, lastHandshakeAgoS }`; `key` is the engine's last 8 characters and is shown as sent.
   - `"an issue source blocks the all-clear but raises no banner"`.
   - Review Focus 1, 2, 4, 5 tests (unknown notification value; `total: 214, items.length: 200` → "200 of 214 shown" and Overview count 214; `sources: []`; status unavailable).
   - `"unavailable with last-good: outage banner + rows; nothing ever: banner alone, no list"`.
@@ -300,7 +306,7 @@ Copy fixed by the spec (use verbatim):
 - Produces: `readSecurity.incidents()` and `readSecurity.detectionStatus()` in the broker; context `security.incidents()` / `security.detectionStatus()`.
 
 - [ ] **Step 1: Write the failing tests**
-  - `"security_status adds open incidents by kind"` → output contains `Incidents: 2 open (1 notified): 1 Many failed logins, 1 New listening ports.`
+  - `"security_status adds open incidents by kind"` → output contains `Incidents: 2 open (1 notified): 1 Many failed logins, 1 New listening port.`
   - `"security_status names a blind source"` → `Detection: Caddy can't see (no successful read for 41 min).` (reason text as the engine sent it, redacted)
   - `"security_status all clear"` → `Incidents: none open; all detection sources reporting.`
   - `"security_status unknown when either read fails or is last-good only"` → `Incidents: unknown (the engine didn't answer since <clock>).` and no cached count.

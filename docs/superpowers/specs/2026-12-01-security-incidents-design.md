@@ -95,7 +95,7 @@ Incidents                                       engine data 1 min ago
 
 OPEN (2)
  ● Many failed logins     wireguard      opened 22:04   Notified
- ● New listening ports    docker-apps    opened 19:10   Tab only
+ ● New listening port     docker-apps    opened 19:10   Tab only
      ⚠ unknown: alert reader not reporting; can't confirm it's quiet
 
 DETECTION
@@ -168,7 +168,7 @@ At the top of the Overview's summary card, above the count line, from the pinned
 The tool's text gains one block, built from the open-incidents list and detection status:
 
 ```
-Incidents: 2 open (1 notified): 1 Many failed logins, 1 New listening ports.
+Incidents: 2 open (1 notified): 1 Many failed logins, 1 New listening port.
 Detection: Caddy readings can't see (no successful read for 41 min).
 ```
 
