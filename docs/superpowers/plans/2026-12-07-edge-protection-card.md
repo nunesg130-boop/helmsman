@@ -260,7 +260,7 @@ Expected: PASS, with no other test changed.
 ### Task H7: Visual check, release notes, PR
 
 **Files:**
-- Modify: `package.json` (`"version": "1.24.0"`), `README.md` (one line under Security), `CHANGELOG.md` if present (else the release notes section the repo uses)
+- Modify: `package.json` (`"version": "1.24.0"`), `README.md` (title line `# Helmsman v1.24.0`, a new `## v1.24.0` section above `## v1.23.0` in the same style, and the version in the overview paragraph that names v1.23.0). There is no CHANGELOG file.
 
 - [ ] **Step 1: Run the slop check.** Call `check_design` with the full current `src/ui/security-edge.js`, `src/ui/security.css`, and the rendered markup of the card and the section (from the demo). Fix each returned pattern, unless the owner chose that style, then re-run until it comes back clean. Keep the list of pattern codes and fixes for the PR body, credited to Slop Patterns by Precious Studio (sloppatterns.com).
 - [ ] **Step 2: Visual pass.** Run `npm run demo` and `npm run demo -- --edge-unknown`, then `--security-down`. Screenshot the Overview card and the Incidents section in Default, Glass Dark, Glass Light and high contrast, at 360 px and 1280 px. Expected: no horizontal scroll at 360 px, every state word readable in every theme, commands wrapping inside their block. Then `npm run check:visual`. Expected: PASS.
