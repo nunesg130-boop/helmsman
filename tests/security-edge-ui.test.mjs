@@ -117,10 +117,10 @@ test("no forbidden words in any card", () => {
 test("engine strings are escaped", () => {
   const edge = edgeFixture();
   edge.crowdsec = { ...edge.crowdsec, state: "unknown", reason: "<b>x</b>" };
-  edge.crowdsec.assetName = "<i>caddy</i>";
+  edge.crowdsec.assetName = "<i>proxy</i>";
   const html = card(edge);
   assert.match(html, /&lt;b&gt;x&lt;\/b&gt;/);
-  assert.doesNotMatch(html, /<b>x|<i>caddy/);
+  assert.doesNotMatch(html, /<b>x|<i>proxy/);
 });
 
 test("the gaps line is present on a rendered card", () => {
@@ -210,7 +210,7 @@ test("a ban row shows the scenario without crowdsecurity/, time left, its comman
   assert.doesNotMatch(html, /crowdsecurity\//);
   assert.match(html, /about 3 h 52 min left at the last read/);
   assert.ok(html.includes("cscli decisions delete --ip 203.0.113.7"));
-  assert.match(html, /Run as root on caddy\. Every ban command runs on this machine, whichever agent raised the ban\./);
+  assert.match(html, /Run as root on proxy\. Every ban command runs on this machine, whichever agent raised the ban\./);
   assert.match(html, /198\.51\.100\.0\/24[\s\S]*No command: not a single address/);
   const edge = edgeFixture();
   edge.crowdsec.assetName = null;
@@ -221,7 +221,7 @@ test("ban list: and N more, and the community-list note", () => {
   const html = section(edgeFixture());
   assert.match(html, /and 7 more not sent by the engine/);
   assert.match(html, /Community-list bans \(15,040\) aren(?:&#039;)t listed here/);
-  assert.match(html, /cscli decisions list --ip &lt;address&gt; on caddy/);
+  assert.match(html, /cscli decisions list --ip &lt;address&gt; on proxy/);
   const all = edgeFixture();
   all.crowdsec.activeCount = 3;
   assert.doesNotMatch(section(all), /more not sent/);
@@ -238,7 +238,7 @@ test("allowlist and readiness detail only when not ok", () => {
   const quiet = section(edgeFixture());
   assert.doesNotMatch(quiet, /Wazuh allowlist differs/);
   assert.match(quiet, /old[\s\S]*iptables not installed/);
-  assert.doesNotMatch(quiet, /pihole/);
+  assert.doesNotMatch(quiet, /app2/);
   const edge = edgeFixture({ allowlist: { state: "issue", reason: "differs", missing: ["10.20.0.4"], extra: ["10.20.0.0/24"], checkedAt: T } });
   edge.readiness = edge.readiness.filter((r) => r.state !== "issue");
   const html = section(edge);
@@ -341,4 +341,20 @@ test("never touches the network", async () => {
     globalThis.fetch = original;
   }
   assert.equal(fetched, false);
+});
+
+test("Final: a dropped command says so, not that the address isn't a single IP", () => {
+  const edge = edgeFixture();
+  edge.activeBlocks = [{ ...edge.activeBlocks[0], unblockCommand: null, unblockCommandDropped: true }];
+  edge.crowdsec.activeBans = [{ ...edge.crowdsec.activeBans[0], unblockCommand: null, unblockCommandDropped: true }];
+  const html = section(edge, {}, { expanded: new Set(["incidents-bans"]) });
+  assert.equal((html.match(/Command too long to show safely; see Unblocking by hand in the engine docs\./g) || []).length, 2);
+  assert.doesNotMatch(html, /isn&#039;t a single IP|not a single address/);
+});
+
+test("Final: stale data never blames the alert reader", () => {
+  const stale = { available: false, lastGoodAt: T - 30 * MIN };
+  assert.doesNotMatch(card(edgeFixture(), stale), /alert reader/);
+  assert.doesNotMatch(section(edgeFixture({ activeBlocks: [] }), stale), /alert reader/);
+  assert.match(card(edgeFixture(), { ...stale, sources: alertsDown }), /alert reader/, "a down reader in the cached data is still shown");
 });

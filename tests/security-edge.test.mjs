@@ -91,3 +91,30 @@ test("an engine without edge normalises without edge", () => {
   const out = normalizeSecurityResponse("detectionStatus", statusBody(null));
   assert.equal("edge" in out, false);
 });
+
+test("Final: a dropped command is marked dropped, so the page can say why", () => {
+  const edge = edgeFixture();
+  edge.activeBlocks[1].unblockCommand = "x".repeat(513);
+  edge.crowdsec.activeBans[0].unblockCommand = "y".repeat(600);
+  const out = norm(edge).edge;
+  assert.equal(out.activeBlocks[1].unblockCommand, null);
+  assert.equal(out.activeBlocks[1].unblockCommandDropped, true);
+  assert.equal(out.crowdsec.activeBans[0].unblockCommandDropped, true);
+  assert.equal("unblockCommandDropped" in out.activeBlocks[0], false);
+  assert.equal("unblockCommandDropped" in out.crowdsec.activeBans[2], false, "an engine null is not a drop");
+});
+
+test("Final: a command with a control character is dropped, never rewritten", () => {
+  const edge = edgeFixture();
+  edge.activeBlocks[0].unblockCommand = "cscli decisions delete --ip 203.0.113.7\nrm -rf /";
+  const out = norm(edge).edge;
+  assert.equal(out.activeBlocks[0].unblockCommand, null);
+  assert.equal(out.activeBlocks[0].unblockCommandDropped, true);
+});
+
+test("Final: fixture machine names are generic placeholders", () => {
+  const generic = /^(?:web|db|media|files|apps|git|mail|app\d+|m\d+|old|dns|proxy|nodea|lapi)$/;
+  const edge = edgeFixture();
+  const names = [edge.crowdsec.assetName, ...edge.readiness.map((r) => r.assetName), ...edge.activeBlocks.flatMap((b) => b.machines.map((m) => m.assetName))];
+  for (const name of names) assert.match(name, generic, name);
+});

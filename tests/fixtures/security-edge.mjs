@@ -13,7 +13,7 @@ export const machine = (name) => ({ assetKey: `pve:guest:${name}`, assetName: na
 export function edgeFixture(overrides = {}) {
   return {
     crowdsec: {
-      state: "ok", reason: "read ok", lastOkAt: T - 2 * MIN, assetName: "caddy",
+      state: "ok", reason: "read ok", lastOkAt: T - 2 * MIN, assetName: "proxy",
       activeBans: [
         { value: "203.0.113.7", scenario: "crowdsecurity/http-probing", duration: "3h52m10.5s", unblockCommand: "cscli decisions delete --ip 203.0.113.7" },
         { value: "198.51.100.23", scenario: "crowdsecurity/http-bad-user-agent", duration: "45m3s", unblockCommand: "cscli decisions delete --ip 198.51.100.23" },
@@ -25,14 +25,14 @@ export function edgeFixture(overrides = {}) {
     },
     allowlist: { state: "ok", reason: "matches", missing: [], extra: [], checkedAt: T - 5 * MIN },
     readiness: [
-      ...["db", "media", "web", "files", "apps", "dns2", "git", "mail", "kasm"].map((n) => ({ assetKey: `pve:guest:${n}`, assetName: n, state: "ok", reason: "iptables installed" })),
+      ...["db", "media", "web", "files", "apps", "dns", "git", "mail", "app1"].map((n) => ({ assetKey: `pve:guest:${n}`, assetName: n, state: "ok", reason: "iptables installed" })),
       { assetKey: "pve:guest:old", assetName: "old", state: "issue", reason: "can't apply blocks (iptables not installed)" },
-      ...["pihole", "proxy", "nodea"].map((n) => ({ assetKey: `pve:guest:${n}`, assetName: n, state: "excluded", reason: "doesn't apply blocks (by choice)" }))
+      ...["app2", "app3", "nodea"].map((n) => ({ assetKey: `pve:guest:${n}`, assetName: n, state: "excluded", reason: "doesn't apply blocks (by choice)" }))
     ],
     readinessCheckedAt: T - 5 * MIN,
     activeBlocks: [
       { source: "10.20.0.77", tier: "everywhere", machines: [machine("db"), machine("media"), machine("web")], requestedAt: T - 58 * MIN, expiresAt: T + 2 * MIN, unblockCommand: wazuhCommand("10.20.0.77") },
-      { source: "10.20.0.31", tier: "local", machines: [machine("kasm")], requestedAt: T - 80 * MIN, expiresAt: null, unblockCommand: wazuhCommand("10.20.0.31") }
+      { source: "10.20.0.31", tier: "local", machines: [machine("app1")], requestedAt: T - 80 * MIN, expiresAt: null, unblockCommand: wazuhCommand("10.20.0.31") }
     ],
     ...overrides
   };

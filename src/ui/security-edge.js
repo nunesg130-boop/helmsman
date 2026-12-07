@@ -29,7 +29,9 @@ export function edgeOf(statusResponse) {
   return {
     known: Boolean(edge),
     edge,
-    alertsOk: current && alerts?.state === "ok",
+    // From the data shown, cached or not: an unreachable engine says nothing
+    // about its alert reader (the "as of" note covers staleness).
+    alertsOk: alerts?.state === "ok",
     asOf: current ? null : securityTime(statusResponse?.lastGoodAt)
   };
 }
@@ -132,6 +134,7 @@ export function renderEdgeCard({ status, now = Date.now() } = {}) {
 
 export const EDGE_BANS_SECTION = "incidents-bans";
 const RUN_WHERE_BLOCKS = "Run as root on each machine listed. On a VM without SSH, run it from the node; see Unblocking by hand in the engine docs.";
+const DROPPED = "Command too long to show safely; see Unblocking by hand in the engine docs.";
 const AFTER_REBOOT = "After a reboot the block is gone, but run it anyway: it clears the entry here.";
 const TIER_WORDS = Object.freeze({ everywhere: "blocked everywhere", local: "this machine only" });
 
@@ -174,7 +177,7 @@ function blockRow(block, now) {
   return `<li class="sec-row sec-row--stack sec-edge__item"><div><strong>${escapeHtml(block?.source || "Unknown address")}</strong>`
     + `<span>${escapeHtml(`${tier} · ${requested} · ${expiryText(block?.expiresAt, now)}`)}</span>`
     + `<span>${escapeHtml(`on: ${machineNames(block?.machines)}`)}</span></div>`
-    + `<div class="sec-edge__command">${commandBlock(block?.unblockCommand, "No command: the address isn't a single IP. See Unblocking by hand in the engine docs.")}</div></li>`;
+    + `<div class="sec-edge__command">${commandBlock(block?.unblockCommand, block?.unblockCommandDropped ? DROPPED : "No command: the address isn't a single IP. See Unblocking by hand in the engine docs.")}</div></li>`;
 }
 
 function blocksPart(edge, alertsOk, now) {
@@ -213,7 +216,7 @@ function bansPart(crowdsec, expanded) {
     if (!bans.length) body.push(`<p class="sec-muted">${escapeHtml("No CrowdSec bans decided.")}</p>`);
     if (cs.activeBansTruncated) body.push(`<p class="sec-muted">${escapeHtml("The list is cut short: the engine sent more bans than Helmsman shows.")}</p>`);
     if (bans.length) {
-      body.push(`<ul class="sec-list">${bans.map((ban) => `<li class="sec-row sec-row--stack sec-edge__item"><div><strong>${escapeHtml(ban?.value || "Unknown address")}</strong><span>${escapeHtml(`${scenarioText(ban?.scenario)} · ${banTimeLeft(ban?.duration)} left at the last read`)}</span></div><div class="sec-edge__command">${commandBlock(ban?.unblockCommand, "No command: not a single address. Find it with cscli decisions list.")}</div></li>`).join("")}</ul>`);
+      body.push(`<ul class="sec-list">${bans.map((ban) => `<li class="sec-row sec-row--stack sec-edge__item"><div><strong>${escapeHtml(ban?.value || "Unknown address")}</strong><span>${escapeHtml(`${scenarioText(ban?.scenario)} · ${banTimeLeft(ban?.duration)} left at the last read`)}</span></div><div class="sec-edge__command">${commandBlock(ban?.unblockCommand, ban?.unblockCommandDropped ? DROPPED : "No command: not a single address. Find it with cscli decisions list.")}</div></li>`).join("")}</ul>`);
       body.push(`<p class="sec-note">${escapeHtml(`Run as root on ${where}. Every ban command runs on this machine, whichever agent raised the ban.`)}</p>`);
     }
     const more = isNumber(cs.activeCount) ? cs.activeCount - bans.length : 0;

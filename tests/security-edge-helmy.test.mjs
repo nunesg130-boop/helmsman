@@ -34,7 +34,7 @@ test("no addresses, names, scenarios or commands leak", () => {
   edge.crowdsec.reason = "lapi at ha.example.com";
   edge.activeBlocks.push({ source: "10.20.0.99", tier: "everywhere", machines: [machine("ha.example.com")], requestedAt: 1, expiresAt: null, unblockCommand: wazuhCommand("10.20.0.99") });
   const line = securityEdgeLine(statusResponse(edge));
-  for (const needle of ["203.0.113.7", "10.20.0.77", "web", "kasm", "caddy", "http-probing", "crowdsecurity", "ha.example.com"]) {
+  for (const needle of ["203.0.113.7", "10.20.0.77", "web", "app1", "proxy", "http-probing", "crowdsecurity", "ha.example.com"]) {
     assert.equal(line.includes(needle), false, needle);
   }
   assert.doesNotMatch(line, /\d+\.\d+\.\d+\.\d+/);

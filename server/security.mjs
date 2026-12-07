@@ -261,9 +261,10 @@ function normalizeValue(value, schema) {
     return typeof value === "boolean" ? value : null;
   }
   if (schema === COMMAND) {
-    if (typeof value !== "string") return null;
-    const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
-    return Array.from(cleaned).length <= SECURITY_RESPONSE_LIMITS.maximumStringLength ? cleaned : null;
+    // Whole or nothing: a control character would change what runs, so it
+    // drops the command rather than being rewritten.
+    if (typeof value !== "string" || /[\u0000-\u001f\u007f-\u009f]/u.test(value)) return null;
+    return Array.from(value).length <= SECURITY_RESPONSE_LIMITS.maximumStringLength ? value : null;
   }
   if (schema === REDACTED) {
     return typeof value === "string"
@@ -280,6 +281,9 @@ function normalizeValue(value, schema) {
   const out = {};
   for (const [key, fieldSchema] of Object.entries(schema.fields)) {
     if (Object.hasOwn(value, key)) out[key] = normalizeValue(value[key], fieldSchema);
+    // A command the engine sent but Helmsman wouldn't show is marked, so the
+    // page says it was dropped instead of giving a wrong reason.
+    if (fieldSchema === COMMAND && typeof value[key] === "string" && out[key] === null) out[`${key}Dropped`] = true;
   }
   return out;
 }
