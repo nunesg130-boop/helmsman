@@ -124,7 +124,7 @@ Expected: PASS, with no other test changed.
 - [ ] **Step 1: Write the failing tests** in `tests/security-edge.test.mjs`, using `normalizeSecurityResponse("detectionStatus", payload)`:
   - `"edge and every documented field are kept"`: a full fixture (the engine's shape, documentation addresses) survives deep-equal, minus one undocumented field added at each level, which is dropped.
   - `"wrong-typed edge parts become null, the rest stays"`: with `crowdsec: "x"`, `readiness: 5`, `allowlist` absent, the result has `crowdsec === null` and `readiness === null`, and `activeBlocks` intact.
-  - `"edge reasons are redacted"`: a `crowdsec.reason` holding `https://user:secret@lapi.example.com` contains no `secret`.
+  - `"edge reasons are redacted"`: a `crowdsec.reason` holding a URL with `user:secret` credentials (built by concatenation, as `tests/security-routes.test.mjs` does, so the repo never holds a literal credential URL) contains no `secret`.
   - `"a lift command is kept whole or dropped, never cut"`: the Wazuh command for `ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff` comes back byte for byte. A 513-character `unblockCommand` comes back `null`. The same holds for a ban's command.
   - `"truncation flags appear at 501 entries, not at 500"`, for each of the three lists.
   - `"an engine without edge normalises without edge"`: `"edge" in result === false`.

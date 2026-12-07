@@ -42,6 +42,7 @@ function parseArguments(argv) {
     else if (argument === "--outage") options.outage = true;
     else if (argument === "--stale-security") options.staleSecurity = true;
     else if (argument === "--security-down") options.securityDown = true;
+    else if (argument === "--edge-unknown") options.edgeUnknown = true;
     else if (argument === "--help" || argument === "-h") options.help = true;
     else throw new Error(`Unknown option ${argument}. Try --help.`);
   }
@@ -672,6 +673,13 @@ function setSecurityDown(value = true) {
   securityDown = Boolean(value);
 }
 
+// `setEdgeUnknown(true)` makes the engine lose CrowdSec and the Wazuh alert
+// reader, so the edge card's history wording and "may be out of date" show.
+let edgeUnknown = false;
+function setEdgeUnknown(value = true) {
+  edgeUnknown = Boolean(value);
+}
+
 const SECURITY_DAY = 86_400_000;
 const SECURITY_TARGETS = Object.freeze({
   proxy: { assetKey: "lxc-proxy", assetName: "Caddy proxy", container: "caddy" },
@@ -912,11 +920,42 @@ function securityIncidentDetail(incident, now) {
   return { ...incident, timeline: [...incident.timeline].sort((a, b) => a.at - b.at) };
 }
 
+// The engine's `edge` (helmsman-security src/edge/cycle.mjs status()), with the
+// same command strings the engine builds. Placeholder addresses only.
+function demoWazuhUnblock(address) {
+  return `cd /var/ossec && echo '{"version":1,"origin":{"name":"helmsec","module":"manual"},"command":"delete","parameters":{"extra_args":[],"alert":{"data":{"srcip":"${address}"}},"program":"active-response/bin/firewall-drop"}}' | active-response/bin/firewall-drop`;
+}
+
+function securityEdge(now, computedAt) {
+  const { db, media, files, proxy, dns } = SECURITY_TARGETS;
+  const on = (target) => ({ assetKey: target.assetKey, assetName: target.assetName, agentName: target.container || target.assetKey });
+  const ready = (target, state = "ok", reason = "iptables installed") => ({ assetKey: target.assetKey, assetName: target.assetName, state, reason });
+  const bans = [
+    { value: "203.0.113.7", scenario: "crowdsecurity/http-probing", duration: "3h52m10.5s", unblockCommand: "cscli decisions delete --ip 203.0.113.7" },
+    { value: "198.51.100.23", scenario: "crowdsecurity/http-bad-user-agent", duration: "45m3s", unblockCommand: "cscli decisions delete --ip 198.51.100.23" },
+    { value: "198.51.100.0/24", scenario: "crowdsecurity/http-probing", duration: "2h", unblockCommand: null }
+  ];
+  const crowdsec = edgeUnknown
+    ? { state: "unknown", reason: "no recent CrowdSec read", lastOkAt: now - 40 * SECURITY_MINUTE, assetName: proxy.assetName, activeBans: [], activeCount: null, lastTwoDays: 37, byScenario: [{ scenario: "crowdsecurity/http-probing", count: 37 }], communityCount: null }
+    : { state: "ok", reason: "read ok", lastOkAt: now - 2 * SECURITY_MINUTE, assetName: proxy.assetName, activeBans: bans, activeCount: 8, lastTwoDays: 41, byScenario: [{ scenario: "crowdsecurity/http-probing", count: 30 }, { scenario: "crowdsecurity/http-bad-user-agent", count: 11 }], communityCount: 15040 };
+  return {
+    crowdsec,
+    allowlist: { state: "ok", reason: "matches", missing: [], extra: [], checkedAt: computedAt },
+    readiness: [ready(db), ready(media), ready(files), ready(proxy, "excluded", "doesn't apply blocks (by choice)"), ready(dns, "issue", "can't apply blocks (iptables not installed)")],
+    readinessCheckedAt: computedAt,
+    activeBlocks: [
+      { source: "10.20.0.77", tier: "everywhere", machines: [on(db), on(files), on(media)], requestedAt: now - 20 * SECURITY_MINUTE, expiresAt: now + 40 * SECURITY_MINUTE, unblockCommand: demoWazuhUnblock("10.20.0.77") },
+      { source: "10.20.0.31", tier: "local", machines: [on(files)], requestedAt: now - 75 * SECURITY_MINUTE, expiresAt: null, unblockCommand: demoWazuhUnblock("10.20.0.31") }
+    ]
+  };
+}
+
 function securityDetectionStatus(now, computedAt) {
   const ok = (name, reason = "reading normally") => ({ name, state: "ok", reason, lastOkAt: computedAt });
   return {
+    edge: securityEdge(now, computedAt),
     sources: [
-      ok("alerts"),
+      edgeUnknown ? { name: "alerts", state: "unknown", reason: "no successful read for 50 min", lastOkAt: now - 50 * SECURITY_MINUTE } : ok("alerts"),
       ok("dns"),
       ok("cloudflare"),
       { name: "caddy", state: "unknown", reason: "no successful read for 95 min: the proxy's admin address did not answer", lastOkAt: now - 95 * SECURITY_MINUTE }
@@ -1464,6 +1503,7 @@ export async function startDemo(options = {}) {
   const port = options.port ?? 4180;
   setSecurityStale(options.staleSecurity === true);
   setSecurityDown(false);
+  setEdgeUnknown(options.edgeUnknown === true);
   let dataDir;
   let temporary = false;
   if (options.data) {
@@ -1544,7 +1584,7 @@ async function main() {
   (await import("../server/diagnostics.mjs")).installOutputCapture();
   if (options.help) {
     process.stdout.write([
-      "Usage: npm run demo -- [--port 4180] [--data DIR] [--outage] [--stale-security] [--security-down]",
+      "Usage: npm run demo -- [--port 4180] [--data DIR] [--outage] [--stale-security] [--security-down] [--edge-unknown]",
       "",
       "Runs Helmsman against built-in fake services on http://127.0.0.1:PORT.",
       `Sign in with ${DEMO_USERNAME} / ${DEMO_PASSWORD}.`,
@@ -1553,6 +1593,8 @@ async function main() {
       "--stale-security makes the demo security engine report an old, stale plan.",
       "--security-down makes the demo security engine unreachable after Helmsman has read it once,",
       "  so the Security page shows its last good data under the outage banner.",
+      "--edge-unknown makes the demo engine lose CrowdSec and its Wazuh alert reader,",
+      "  so the edge card shows stored history and its out-of-date notes.",
       ""
     ].join("\n"));
     return;

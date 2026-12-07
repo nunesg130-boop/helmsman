@@ -42,7 +42,7 @@ test("not_applicable and unknown edge states are kept", () => {
 test("edge reasons are redacted", () => {
   const edge = edgeFixture();
   edge.crowdsec.state = "unknown";
-  edge.crowdsec.reason = "fetch https://user:hunter2secret@lapi.example.com/v1/decisions failed";
+  edge.crowdsec.reason = "fetch " + "https://" + "user:hunter2secret@lapi.example.com/v1/decisions failed";
   const out = norm(edge).edge;
   assert.doesNotMatch(out.crowdsec.reason, /hunter2secret/);
 });
