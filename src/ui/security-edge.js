@@ -44,7 +44,8 @@ export function edgeRowWord(part, value) {
     if (!rows) return { word: "Can't see", tone: "warning" };
     if (rows.length === 0) return { word: "No agents listed", tone: "neutral" };
     if (rows.some((row) => row?.state === "issue")) return { word: "Problem", tone: "danger" };
-    if (rows.some((row) => row?.state !== "ok" && row?.state !== "excluded")) return { word: "Can't see", tone: "warning" };
+    // A cut list can't vouch for the rows it left out.
+    if (value.truncated || rows.some((row) => row?.state !== "ok" && row?.state !== "excluded")) return { word: "Can't see", tone: "warning" };
     return { word: "Ready", tone: "success" };
   }
   const state = isObject(value) ? value.state : null;
@@ -92,7 +93,7 @@ function allowlistRow(allowlist) {
 }
 
 function readinessRow(edge) {
-  const value = { rows: edge.readiness, checkedAt: edge.readinessCheckedAt };
+  const value = { rows: edge.readiness, checkedAt: edge.readinessCheckedAt, truncated: edge.readinessTruncated === true };
   const word = edgeRowWord("readiness", value);
   if (!Array.isArray(edge.readiness) || edge.readinessCheckedAt === null || edge.readinessCheckedAt === undefined) {
     return row("Wazuh readiness", word, Array.isArray(edge.readiness) ? [] : [escapeHtml("The engine didn't send readiness.")]);

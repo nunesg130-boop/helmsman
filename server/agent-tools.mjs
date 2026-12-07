@@ -2013,7 +2013,7 @@ export function securityEdgeLine(statusResponse) {
   else {
     const by = (state) => edge.readiness.filter((row) => row?.state === state).length;
     const unknown = edge.readiness.filter((row) => !["ok", "issue", "excluded"].includes(row?.state)).length;
-    parts.push(`${by("ok")} machines can apply blocks, ${by("issue")} can't, ${by("excluded")} excluded${unknown ? `, ${unknown} can't see` : ""}`);
+    parts.push(`${by("ok")} machines can apply blocks, ${by("issue")} can't, ${by("excluded")} excluded${unknown ? `, ${unknown} can't see` : ""}${edge.readinessTruncated ? ", more not listed" : ""}`);
   }
   if (!Array.isArray(edge.activeBlocks)) parts.push("blocks unknown");
   else {

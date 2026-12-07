@@ -45,3 +45,8 @@ test("the tool description mentions edge protection states", () => {
   const tool = toolDefinitions({ allowProposals: false, security: true }).find((d) => d.function.name === "security_status");
   assert.match(tool.function.description, /edge protection states/);
 });
+
+test("Review: Helmy says when the readiness list was cut", () => {
+  const line = securityEdgeLine(statusResponse(edgeFixture({ readinessTruncated: true })));
+  assert.match(line, /9 machines can apply blocks, 1 can't, 3 excluded, more not listed;/);
+});

@@ -276,7 +276,7 @@ test("Review Focus 1: hostile text is escaped", () => {
   edge.crowdsec.activeBans[0].scenario = "<b>bad</b>";
   edge.activeBlocks[0].machines = [machine("<script>")];
   const html = section(edge);
-  assert.doesNotMatch(html, /<img|<b>bad|<script>/);
+  assert.doesNotMatch(html, /<img|<b>bad|<script>/i);
   assert.match(html, /&lt;img/);
   assert.match(html, /&lt;b&gt;bad/);
 });
@@ -357,4 +357,15 @@ test("Final: stale data never blames the alert reader", () => {
   assert.doesNotMatch(card(edgeFixture(), stale), /alert reader/);
   assert.doesNotMatch(section(edgeFixture({ activeBlocks: [] }), stale), /alert reader/);
   assert.match(card(edgeFixture(), { ...stale, sources: alertsDown }), /alert reader/, "a down reader in the cached data is still shown");
+});
+
+test("Review: a cut readiness list is never Ready", () => {
+  const r = (...states) => ({ rows: states.map((state) => ({ state })), checkedAt: T, truncated: true });
+  assert.deepEqual(edgeRowWord("readiness", r("ok", "excluded")), { word: "Can't see", tone: "warning" });
+  assert.deepEqual(edgeRowWord("readiness", r("ok", "issue")), { word: "Problem", tone: "danger" });
+  const edge = edgeFixture({ readinessTruncated: true });
+  edge.readiness = edge.readiness.filter((row) => row.state !== "issue");
+  const html = card(edge);
+  assert.doesNotMatch(html, />Ready</);
+  assert.match(html, /list cut short/);
 });
