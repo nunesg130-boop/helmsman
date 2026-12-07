@@ -11,7 +11,7 @@
 // never shown as fixed.
 
 import { escapeOperationsHtml as escapeHtml } from "./operations-views.js";
-// Circular with security-incidents.js: allowed only because neither module
+// Circular with security-incidents.js and security-edge.js: allowed only because no module
 // uses the other's bindings while it is being evaluated (no top-level calls).
 import {
   SECURITY_OPEN_INCIDENTS_PATH,
@@ -19,6 +19,7 @@ import {
   renderIncidentsOverviewLine,
   renderSecurityIncidents
 } from "./security-incidents.js";
+import { renderEdgeCard } from "./security-edge.js";
 
 // Shared with security-incidents.js.
 export { escapeHtml };
@@ -335,6 +336,7 @@ function expiringHolds(holdsResponse, now) {
 /**
  * view: { plan: /plan response | null, holds: /holds response | null,
  *         incidentsLine?: markup from renderIncidentsOverviewLine,
+ *         edgeCard?: markup from renderEdgeCard,
  *         now: ms, expanded?: Set of open section ids }
  */
 export function renderSecurityOverview(view = {}) {
@@ -352,11 +354,13 @@ export function renderSecurityOverview(view = {}) {
   // The incidents line has its own reads: it shows even when the plan can't.
   const incidentsLine = typeof view.incidentsLine === "string" ? view.incidentsLine : "";
   const incidentsCard = incidentsLine ? `<section class="sec-card sec-summary">${incidentsLine}</section>` : "";
+  // The edge card also comes from detection status, so it shows without a plan.
+  const edgeCard = typeof view.edgeCard === "string" ? view.edgeCard : "";
   if (!engine) {
-    return `<div class="sec-page">${header(null, response, now)}${banner}${incidentsCard}</div>`;
+    return `<div class="sec-page">${header(null, response, now)}${banner}${incidentsCard}${edgeCard}</div>`;
   }
   if (!isNumber(engine.computedAt)) {
-    return `<div class="sec-page">${header(engine, response, now)}${incidentsCard}<section class="sec-card sec-never"><p>The engine hasn't built a plan yet. This is not 'nothing to do'.</p></section></div>`;
+    return `<div class="sec-page">${header(engine, response, now)}${incidentsCard}${edgeCard}<section class="sec-card sec-never"><p>The engine hasn't built a plan yet. This is not 'nothing to do'.</p></section></div>`;
   }
 
   const marks = response.marks && typeof response.marks === "object" ? response.marks : null;
@@ -389,6 +393,7 @@ export function renderSecurityOverview(view = {}) {
       <p class="sec-posture">${escapeHtml(postureLine(engine.posture))}</p>
       ${marks ? "" : `<p class="sec-muted">Can't show your done marks right now.</p>`}
     </section>
+    ${edgeCard}
     <section class="sec-card sec-do-next" data-security-section="do-next" aria-labelledby="sec-do-next-title">
       <h3 id="sec-do-next-title">Do next</h3>
       ${rows(doNext, (item) => itemRow(item, markFor(item?.id), { marksUnknown: !marks }), "Nothing to fix now or this week.")}
@@ -749,7 +754,8 @@ export function createSecurityController(deps) {
       return;
     }
     const incidentsLine = renderIncidentsOverviewLine({ open: incidents.open, status: incidents.status, now: at });
-    deps.setMarkup(root, renderSecurityOverview({ ...view, incidentsLine }));
+    const edgeCard = renderEdgeCard({ status: incidents.status, now: at });
+    deps.setMarkup(root, renderSecurityOverview({ ...view, incidentsLine, edgeCard }));
   }
 
   async function read(path) {

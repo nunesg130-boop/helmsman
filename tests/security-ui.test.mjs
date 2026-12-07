@@ -996,3 +996,17 @@ test("a poll whose later Closed page fails keeps the whole current list", async 
   assert.match(environment.root.markup, /Security engine not reporting since/u, "and it's marked as not current");
   environment.controller.unmount();
 });
+
+test("the edge card sits after the summary and before Do next", () => {
+  const edgeCard = `<section class="sec-card" data-security-section="edge"><h3>Edge protection</h3></section>`;
+  const html = renderSecurityOverview({ plan: plan(), holds: holds(), now: NOW, edgeCard });
+  const at = (needle) => html.indexOf(needle);
+  assert.ok(at("sec-summary") > -1 && at('data-security-section="edge"') > at("sec-summary"));
+  assert.ok(at('data-security-section="do-next"') > at('data-security-section="edge"'));
+});
+
+test("the edge card shows even when the plan can't be read", () => {
+  const edgeCard = `<section class="sec-card" data-security-section="edge"><h3>Edge protection</h3></section>`;
+  const html = renderSecurityOverview({ plan: { available: false, reason: "UNREACHABLE", lastGoodAt: null, engine: null }, now: NOW, edgeCard });
+  assert.match(html, /data-security-section="edge"/);
+});

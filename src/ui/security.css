@@ -747,3 +747,42 @@
     transition: none;
   }
 }
+
+/* Edge protection card (Overview). Same rows and chips as Detection. */
+.sec-edge__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.sec-edge__warn {
+  margin: 0;
+  color: var(--sec-warning);
+  font-size: 13px;
+}
+
+.sec-edge__link {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 560;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sec-edge__link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sec-edge__link:focus-visible {
+  border-radius: var(--radius-sm, 10px);
+  outline: 2px solid var(--sec-info);
+  outline-offset: 3px;
+}
