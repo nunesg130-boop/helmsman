@@ -1819,7 +1819,7 @@ const DEFINITIONS = [
   },
   {
     name: "security_status",
-    description: "The security engine's plan: posture, counts and the top things to do next, each with an id, and open security incidents as counts. Pass an id to see that item's why, exploited CVEs and findings. Read only.",
+    description: "The security engine's plan: posture, counts and the top things to do next, each with an id, open security incidents as counts, and edge protection states. Pass an id to see that item's why, exploited CVEs and findings. Read only.",
     parameters: {
       type: "object",
       properties: { id: { type: "string", description: "A plan item id from the list, to see its findings." } },
@@ -1943,7 +1943,7 @@ async function securityIncidentLines(context) {
     const since = known.length ? Math.min(...known) : null;
     return [since !== null
       ? `Incidents: unknown (the engine didn't answer since ${formatTime(new Date(since).toISOString(), context.timeZone)}).`
-      : "Incidents: unknown (the engine didn't answer)."];
+      : "Incidents: unknown (the engine didn't answer).", securityEdgeLine(status)];
   }
   const detection = securityDetectionSummary(status);
   const items = Array.isArray(incidents.engine.items) ? incidents.engine.items.filter((item) => item && typeof item === "object") : [];
@@ -1984,7 +1984,43 @@ async function securityIncidentLines(context) {
     const label = SECURITY_SOURCE_LABELS[row.name] || untrusted(row.name, 30) || "A source";
     lines.push(`Detection: ${label} had a failed read.`);
   }
+  lines.push(securityEdgeLine(status));
   return lines;
+}
+
+/**
+ * Helmy's one edge-protection line: fixed state words and counts only. No
+ * addresses, machine or agent names, scenarios, commands or engine reasons.
+ */
+export function securityEdgeLine(statusResponse) {
+  const engine = statusResponse?.available === true && statusResponse.engine && typeof statusResponse.engine === "object" ? statusResponse.engine : null;
+  const edge = engine?.edge && typeof engine.edge === "object" ? engine.edge : null;
+  if (!edge || edge.state === "unknown") return "Edge: unknown.";
+  if (edge.state === "not_applicable") return "Edge: not set up.";
+  const n = (value) => (Number.isFinite(value) ? value : "unknown");
+  const parts = [];
+  const cs = edge.crowdsec && typeof edge.crowdsec === "object" ? edge.crowdsec : null;
+  if (cs?.state === "ok") parts.push(`CrowdSec reporting, ${n(cs.activeCount)} ${cs.activeCount === 1 ? "ban" : "bans"} decided (${n(cs.lastTwoDays)} today and yesterday)`);
+  else if (cs?.state === "not_applicable") parts.push("CrowdSec not set up");
+  else if (cs) parts.push(`CrowdSec can't see (${n(cs.lastTwoDays)} decided today and yesterday, stored earlier)`);
+  else parts.push("CrowdSec unknown");
+  const allow = edge.allowlist && typeof edge.allowlist === "object" ? edge.allowlist : null;
+  if (allow?.state === "ok") parts.push("Wazuh allowlist matches");
+  else if (allow?.state === "issue") parts.push(`Wazuh allowlist differs (${Array.isArray(allow.missing) ? allow.missing.length : "unknown"} missing, ${Array.isArray(allow.extra) ? allow.extra.length : "unknown"} extra)`);
+  else parts.push("Wazuh allowlist can't see");
+  if (edge.readinessCheckedAt === null || edge.readinessCheckedAt === undefined) parts.push("readiness not checked yet");
+  else if (!Array.isArray(edge.readiness)) parts.push("readiness unknown");
+  else {
+    const by = (state) => edge.readiness.filter((row) => row?.state === state).length;
+    const unknown = edge.readiness.filter((row) => !["ok", "issue", "excluded"].includes(row?.state)).length;
+    parts.push(`${by("ok")} machines can apply blocks, ${by("issue")} can't, ${by("excluded")} excluded${unknown ? `, ${unknown} can't see` : ""}`);
+  }
+  if (!Array.isArray(edge.activeBlocks)) parts.push("blocks unknown");
+  else {
+    const count = edge.activeBlocksTruncated ? `more than ${edge.activeBlocks.length}` : edge.activeBlocks.length;
+    parts.push(`${count} ${edge.activeBlocks.length === 1 && !edge.activeBlocksTruncated ? "block" : "blocks"} requested`);
+  }
+  return `Edge: ${parts.join("; ")}.`;
 }
 
 /** Read-only view of the security engine's plan. Engine text is untrusted. */

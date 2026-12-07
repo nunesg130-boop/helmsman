@@ -2018,7 +2018,7 @@ test("security_status lists items by tier, at most ten, and notes unverified one
   assert.equal(itemLines[0], "- [Fix now] caddy: Patch caddy (Quick) — exploited Unverified: stale scan (id 1111111111111111)", "tier 1 comes first though the engine sent it last");
   assert.ok(itemLines.slice(1).every((line) => line.startsWith("- [This week]")), "routine items fall off after the urgent ones");
   assert.deepEqual(itemLines.slice(1).map((line) => line.match(/\(id (\w+)\)$/u)[1]), items.slice(1, 10).map(({ id }) => id), "stable: the engine's order within a tier");
-  assert.equal(text.split("\n").filter((line) => !line.startsWith("Incidents:")).length, 2 + 10, "posture, counts and one line per item");
+  assert.equal(text.split("\n").filter((line) => !line.startsWith("Incidents:") && !line.startsWith("Edge:")).length, 2 + 10, "posture, counts and one line per item");
 });
 
 test("security_status keeps hostile engine text to one capped line per item", async (t) => {
@@ -2034,7 +2034,7 @@ test("security_status keeps hostile engine text to one capped line per item", as
     stateReason: hostile
   }));
   const { text } = await securityToolText(t, {}, { plan: async () => securityPlanResult({ items }) });
-  const lines = text.split("\n").filter((line) => !line.startsWith("Incidents:"));
+  const lines = text.split("\n").filter((line) => !line.startsWith("Incidents:") && !line.startsWith("Edge:"));
   assert.equal(lines.length, 2 + 3, "posture, counts and exactly one line per item");
   assert.ok(text.length <= 2_600, `tool output capped: ${text.length}`);
   for (const line of lines.slice(2)) {
@@ -2238,4 +2238,9 @@ test("security_status takes the unknown-since time from the read that failed", a
   assert.equal(line(both), line(incidentsOnly), "both failed: the older time");
   const recent = await incidentsAsk(t, { incidents: down(START), detection: detectionResult(ALL_OK) });
   assert.notEqual(line(recent), line(incidentsOnly));
+});
+
+test("security_status ends with the edge line, counts and states only", async (t) => {
+  const { text } = await securityToolText(t, {}, { plan: async () => securityPlanResult({ items: [] }) });
+  assert.match(text.split("\n").at(-1), /^Edge: /u);
 });
