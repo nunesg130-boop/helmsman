@@ -253,3 +253,39 @@ export function renderEdgeIncidentsSection(statusResponse, now = Date.now(), { e
   const dated = asOf !== null ? `<p class="sec-edge__warn">${escapeHtml(`Commands below come from engine data as of ${securityClock(asOf, now)}.`)}</p>` : "";
   return `${shell(`${dated}${blocksPart(edge, alertsOk, now)}${checksPart(edge)}`)}${bansPart(edge.crowdsec, expanded)}`;
 }
+
+// ------------------------------------------------------------------ Copy --
+
+/**
+ * Copies the command shown in the <pre> just before `button`: exactly the
+ * text on screen, never a data attribute. Where the clipboard API isn't
+ * there (plain HTTP on the LAN, an older browser) or refuses, it selects the
+ * command so the owner can copy it by hand. Touches only the clipboard.
+ */
+export async function copyCommand(button, { clipboard, document, setTimeout = globalThis.setTimeout } = {}) {
+  const pre = button?.previousElementSibling;
+  const text = typeof pre?.textContent === "string" ? pre.textContent : "";
+  if (text && typeof clipboard?.writeText === "function") {
+    try {
+      await clipboard.writeText(text);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 2000);
+      return "copied";
+    } catch {
+      // Refused: fall through to selecting the text.
+    }
+  }
+  try {
+    const range = document?.createRange?.();
+    const selection = document?.getSelection?.();
+    if (range && selection && pre) {
+      range.selectNodeContents(pre);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  } catch {
+    // Selection isn't available either; the text stays on screen to copy.
+  }
+  if (button) button.textContent = "Selected: copy it";
+  return "selected";
+}

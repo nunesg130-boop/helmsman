@@ -19,7 +19,7 @@ import {
   renderIncidentsOverviewLine,
   renderSecurityIncidents
 } from "./security-incidents.js";
-import { renderEdgeCard } from "./security-edge.js";
+import { copyCommand, renderEdgeCard } from "./security-edge.js";
 
 // Shared with security-incidents.js.
 export { escapeHtml };
@@ -1149,6 +1149,9 @@ export function createSecurityController(deps) {
     else if (action === "open-incident") openIncident(target.dataset.securityIncident);
     else if (action === "incidents-more") void loadMoreClosed();
     else if (action === "go-incidents") navigate("security-incidents");
+    else if (action === "copy-command") {
+      void copyCommand(target, { clipboard: deps.clipboard ?? globalThis.navigator?.clipboard, document: doc(), setTimeout: deps.setTimeout });
+    }
     else if (action === "open-machine") void openMachine(target.dataset.securityMachine);
     else if (action === "in-depth-section") {
       const section = target.dataset.securitySectionId;

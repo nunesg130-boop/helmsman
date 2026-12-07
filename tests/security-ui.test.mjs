@@ -384,7 +384,7 @@ const flush = async (times = 6) => {
   for (let index = 0; index < times; index += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-function fakeEnvironment({ api, visibilityState = "visible" } = {}) {
+function fakeEnvironment({ api, visibilityState = "visible", clipboard } = {}) {
   const listeners = new Map();
   const timers = new Map();
   let nextTimer = 1;
@@ -422,6 +422,7 @@ function fakeEnvironment({ api, visibilityState = "visible" } = {}) {
     },
     now: () => NOW,
     document,
+    clipboard,
     setInterval: (callback, ms) => {
       const handle = nextTimer++;
       timers.set(handle, { callback, ms });
@@ -1009,4 +1010,19 @@ test("the edge card shows even when the plan can't be read", () => {
   const edgeCard = `<section class="sec-card" data-security-section="edge"><h3>Edge protection</h3></section>`;
   const html = renderSecurityOverview({ plan: { available: false, reason: "UNREACHABLE", lastGoodAt: null, engine: null }, now: NOW, edgeCard });
   assert.match(html, /data-security-section="edge"/);
+});
+
+test("the controller routes copy-command to the clipboard", async () => {
+  const written = [];
+  const { api } = routingApi([[isPlan, () => plan()]]);
+  const environment = fakeEnvironment({ api, clipboard: { writeText: async (text) => { written.push(text); } } });
+  environment.controller.mount(environment.root, "overview");
+  await flush();
+  const pre = { textContent: "cscli decisions delete --ip 203.0.113.7" };
+  const target = { dataset: { securityAction: "copy-command" }, textContent: "Copy", previousElementSibling: pre };
+  target.closest = (selector) => (selector === "[data-security-action]" ? target : null);
+  environment.dispatch("click", target);
+  await flush();
+  assert.deepEqual(written, ["cscli decisions delete --ip 203.0.113.7"]);
+  assert.equal(target.textContent, "Copied");
 });

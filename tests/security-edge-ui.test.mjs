@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EDGE_GAPS_TEXT, banTimeLeft, commandBlock, edgeOf, edgeRowWord, renderEdgeCard, renderEdgeIncidentsSection } from "../src/ui/security-edge.js";
+import { EDGE_GAPS_TEXT, banTimeLeft, commandBlock, copyCommand, edgeOf, edgeRowWord, renderEdgeCard, renderEdgeIncidentsSection } from "../src/ui/security-edge.js";
 import { securityClock } from "../src/ui/security.js";
 import { edgeFixture, machine, statusResponse, wazuhCommand, T, MIN } from "./fixtures/security-edge.mjs";
 
@@ -293,4 +293,52 @@ test("banTimeLeft parses CrowdSec durations", () => {
   assert.equal(banTimeLeft("30s"), "less than a minute");
   assert.equal(banTimeLeft("weird"), "weird");
   assert.equal(banTimeLeft(null), "unknown");
+});
+
+// ------------------------------------------------------------------ Copy --
+
+function fakeCopy({ clipboard } = {}) {
+  const pre = { textContent: "cscli decisions delete --ip 203.0.113.7" };
+  const button = { textContent: "Copy", previousElementSibling: pre };
+  const selected = [];
+  const document = {
+    createRange: () => ({ selectNodeContents(node) { this.node = node; } }),
+    getSelection: () => ({ removeAllRanges() {}, addRange(range) { selected.push(range.node); } })
+  };
+  const timers = [];
+  const setTimeout = (callback, ms) => { timers.push({ callback, ms }); return timers.length; };
+  return { pre, button, selected, timers, run: () => copyCommand(button, { clipboard, document, setTimeout }) };
+}
+
+test("copies exactly the shown command", async () => {
+  const written = [];
+  const env = fakeCopy({ clipboard: { writeText: async (text) => { written.push(text); } } });
+  assert.equal(await env.run(), "copied");
+  assert.deepEqual(written, ["cscli decisions delete --ip 203.0.113.7"]);
+  assert.equal(env.button.textContent, "Copied");
+  assert.equal(env.timers[0].ms, 2000);
+  env.timers[0].callback();
+  assert.equal(env.button.textContent, "Copy");
+});
+
+test("falls back to selecting when the clipboard is missing or rejects", async () => {
+  for (const clipboard of [undefined, { writeText: async () => { throw new Error("denied"); } }]) {
+    const env = fakeCopy({ clipboard });
+    assert.equal(await env.run(), "selected");
+    assert.deepEqual(env.selected, [env.pre]);
+    assert.equal(env.button.textContent, "Selected: copy it");
+  }
+});
+
+test("never touches the network", async () => {
+  const original = globalThis.fetch;
+  let fetched = false;
+  globalThis.fetch = () => { fetched = true; throw new Error("no network"); };
+  try {
+    await fakeCopy({ clipboard: { writeText: async () => {} } }).run();
+    await fakeCopy({}).run();
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.equal(fetched, false);
 });
