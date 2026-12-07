@@ -1,6 +1,6 @@
 # Helmsman Security: Edge protection card: design
 
-Date: 2026-12-07. Status: draft for owner review.
+Date: 2026-12-07. Status: approved by the owner 2026-12-07, with four changes folded in.
 Repos: `helmsman` (this build, release **v1.24.0**; `main` is v1.23.0) and a small engine PR in `helmsman-security` that goes first.
 Engine references (in `helmsman-security`): `docs/edge-protection.md` as on branch `docs/rollout-edge-gotchas` (PR #29, which adds "Checked at rollout"; treat it as current until it merges), `docs/rollout-edge.md` ("Unblocking by hand", "What to expect afterwards"), `src/edge/cycle.mjs` (`status()`), `src/edge/blocks.mjs`, `src/edge/bans.mjs`, `src/collectors/crowdsec.mjs`, `src/api/public.mjs`.
 
@@ -65,7 +65,8 @@ Edge protection sends **no notifications**. A brute force that crosses phase 3's
 - `scripts/report-detection.mjs` prints the command under each ban, the way it does for blocks: `lift (as root on <assetName>): <command>`.
 - `docs/edge-protection.md`: the API row lists the new fields, and "Unblocking by hand" mentions that Helmsman shows the command.
 - Tests: Ip scope and plain IPv4 / IPv6 give the command; a range, an unknown scope, a value that isn't an IP, and a value with shell characters give `null`; `assetName` is `null` when the asset is unknown.
-- At rollout, check once on CT 105 that the shown command lifts a test ban (`cscli decisions add --ip 203.0.113.9 --duration 5m`, then run the shown delete command), and that the engine's next read (within 5 min) drops it.
+- At rollout, check once on CT 105 that the shown command lifts a test ban (`cscli decisions add --ip 203.0.113.9 --duration 5m`, then run the shown delete command), and that the engine's next read (within 5 min) drops it. A ban added with `cscli decisions add` has origin `cscli`. The collector counts `crowdsec` and `cscli` as local (`LOCAL_ORIGINS` in `src/collectors/crowdsec.mjs`, checked 2026-12-07), so the test ban appears in `activeBans` with its command. If a later change filters `cscli` out, check the lift with `cscli decisions list --ip 203.0.113.9` instead.
+- **Where ban commands run:** always on the CrowdSec LAPI machine (CT 105, the asset at `edge.crowdsec.assetKey`), as root, even for a ban raised by another CrowdSec agent, because the decision lives in the LAPI's database. `assetName` names that machine and no other.
 
 ### 5.2 Connector schema (`server/security.mjs`)
 
@@ -137,8 +138,9 @@ BLOCKS AND BANS
   10.20.0.77   blocked everywhere      requested 14:02 · until 15:02
    on: db, media, web
    [ cd /var/ossec && echo '{…}' | active-response/bin/firewall-drop ]  [Copy]
-   Run as root on each machine listed. After a reboot the block is gone,
-   but run it anyway: it clears the entry here.
+   Run as root on each machine listed. On a VM without SSH, run it from the
+   node; see Unblocking by hand in the engine docs. After a reboot the block
+   is gone, but run it anyway: it clears the entry here.
   10.20.0.31   this machine only       requested 13:40 · at least 1 h, end unknown
    on: kasm
    [ … ]  [Copy]
@@ -149,13 +151,16 @@ BLOCKS AND BANS
   198.51.100.0/24  http-probing  no command: not a single address
   Run as root on <assetName>. and 5 more not sent by the engine:
   cscli decisions list on <assetName> shows them all.
+  Community-list bans (15,040) aren't listed here. To find one:
+  cscli decisions list --ip <address> on <assetName>.
 
  Wazuh allowlist differs: missing 10.20.0.4 · extra 10.20.0.0/24   (only when issue)
  Readiness: can't apply blocks: web (iptables not installed)       (only rows not ok)
 ```
 
 - **Blocks** are shown expanded, newest first in the engine's order. Each one shows the address, a tier word (`everywhere` → "blocked everywhere", `local` → "this machine only", anything else → the engine's word), and **every** machine, never "and N more": the owner has to run the command on each one. It also shows the requested time, and the expiry from `expiresAt` or "at least 1 h, end unknown" when that is null. Then comes the command, a Copy button, and the run-where note. With `unblockCommand` null: "No command: the address isn't a single IP. See Unblocking by hand in the engine docs."
-- **Bans** are collapsed by default (the weekly check doesn't need them; the cellular-lockout case does). Each row shows the address, the scenario with its `crowdsecurity/` prefix dropped for display, and the time left from `duration` as "about … left at the last read" (the engine's value is up to 5 min old). Then the command with Copy. Where to run it comes from `crowdsec.assetName`, or "the CrowdSec machine" when that is null. "and N more" appears when `activeCount` > the bans shown.
+- **Bans** are collapsed by default (the weekly check doesn't need them; the cellular-lockout case does). Each row shows the address, the scenario with its `crowdsecurity/` prefix dropped for display, and the time left from `duration` as "about … left at the last read" (the engine's value is up to 5 min old). Then the command with Copy. Where to run it comes from `crowdsec.assetName`, or "the CrowdSec machine" when that is null. Every ban command runs on that one machine (the LAPI, §5.1), whichever agent raised the ban. "and N more" appears when `activeCount` > the bans shown. A fixed note says that community-list bans (`communityCount`) aren't listed, and that `cscli decisions list --ip <address>` on that machine finds one.
+- **Blocks' run-where note** reads: "Run as root on each machine listed. On a VM without SSH, run it from the node; see Unblocking by hand in the engine docs." VM consoles can't paste, so the node route (`qm guest exec` / `pct exec`) is the one that works there.
 - **Allowlist and readiness detail** appear only when something is wrong: the missing and extra addresses, and the readiness rows that aren't `ok` or `excluded`, each with its reason.
 - **Empty and unknown states**: "No Wazuh blocks requested." only when the `alerts` detection source is `ok`, otherwise "None that the engine can see: the alert reader isn't reporting." "No CrowdSec bans decided." only when CrowdSec is `ok`; when it is `unknown`: "Can't see CrowdSec's bans right now."
 - The page already polls `detectionStatus` every 60 s while visible, so the section refreshes with no new poll.
