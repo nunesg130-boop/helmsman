@@ -757,7 +757,8 @@
   justify-content: space-between;
 }
 
-.sec-edge__warn {
+.sec-edge__warn,
+.sec-row span.sec-edge__warn {
   margin: 0;
   color: var(--sec-warning);
   font-size: 13px;

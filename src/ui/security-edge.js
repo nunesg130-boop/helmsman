@@ -110,7 +110,7 @@ function blocksRow(edge, alertsOk) {
   else if (edge.activeBlocksTruncated) text = `More than ${blocks.length} requested`;
   else text = blocks.length ? `${blocks.length} requested` : "None requested";
   const link = `<button class="sec-edge__link" type="button" data-security-action="go-incidents">${escapeHtml(text)} ›</button>`;
-  const caveat = alertsOk ? "" : escapeHtml("may be out of date: the alert reader isn't reporting");
+  const caveat = alertsOk ? "" : `<span class="sec-edge__warn">${escapeHtml("may be out of date: the alert reader isn't reporting")}</span>`;
   return row("Active blocks", null, [link, caveat]);
 }
 
