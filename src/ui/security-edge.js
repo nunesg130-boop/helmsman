@@ -10,7 +10,7 @@
 // unknown can't hide behind a summary. Nothing here runs a command; lift
 // commands are shown to copy and run by hand.
 
-import { chip, escapeHtml, securityClock, securityTime } from "./security.js";
+import { chip, detailsSection, escapeHtml, securityClock, securityTime } from "./security.js";
 
 /** The gaps that change how the card's states read. The full list stays in the engine docs. */
 export const EDGE_GAPS_TEXT = "The engine can't confirm these at the firewall: bans are decided and blocks requested, not checked. A machine that reboots drops its blocks without telling the engine. More in Known gaps (engine docs).";
@@ -126,4 +126,130 @@ export function renderEdgeCard({ status, now = Date.now() } = {}) {
   if (edge.state === "unknown") return shell(`<p class="sec-edge__warn">${escapeHtml(`Edge status: unknown. ${edge.reason || "The engine didn't say why."}`)}</p>`);
   const rows = [crowdsecRow(edge.crowdsec, now), allowlistRow(edge.allowlist), readinessRow(edge), blocksRow(edge, alertsOk)];
   return shell(`<ul class="sec-list sec-edge__list">${rows.join("")}</ul><p class="sec-note">${escapeHtml(EDGE_GAPS_TEXT)}</p>`);
+}
+
+// --------------------------------------------- Incidents: blocks and bans --
+
+export const EDGE_BANS_SECTION = "incidents-bans";
+const RUN_WHERE_BLOCKS = "Run as root on each machine listed. On a VM without SSH, run it from the node; see Unblocking by hand in the engine docs.";
+const AFTER_REBOOT = "After a reboot the block is gone, but run it anyway: it clears the entry here.";
+const TIER_WORDS = Object.freeze({ everywhere: "blocked everywhere", local: "this machine only" });
+
+/** CrowdSec's remaining duration ("3h52m10.5s") in words; anything unparsable as sent. */
+export function banTimeLeft(duration) {
+  if (typeof duration !== "string" || !duration) return "unknown";
+  const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/u.exec(duration);
+  if (!match || !match[0]) return duration;
+  const hours = Number(match[1] ?? 0);
+  const minutes = Number(match[2] ?? 0);
+  if (hours > 0) return minutes > 0 ? `about ${hours} h ${minutes} min` : `about ${hours} h`;
+  if (minutes > 0) return `about ${minutes} min`;
+  return "less than a minute";
+}
+
+/**
+ * A lift command as shown text plus its Copy button (the button copies the
+ * <pre> just before it), or the empty text when there is no command.
+ */
+export function commandBlock(command, emptyText) {
+  if (typeof command !== "string" || !command) return `<p class="sec-muted">${escapeHtml(emptyText)}</p>`;
+  return `<pre class="sec-command"><code>${escapeHtml(command)}</code></pre><button type="button" class="button button--small" data-security-action="copy-command">Copy</button>`;
+}
+
+function machineNames(machines) {
+  if (!Array.isArray(machines) || machines.length === 0) return "unknown machines";
+  return machines.map((m) => (isObject(m) ? m.assetName || m.agentName || m.assetKey : null) || "unknown machine").join(", ");
+}
+
+function expiryText(expiresAt, now) {
+  if (!isNumber(expiresAt)) return "at least 1 h, end unknown";
+  // Wazuh's time ran out but no lift alert came: the block may still be there.
+  if (expiresAt <= now) return "end time passed, no lift reported";
+  return `until ${securityClock(expiresAt, now)}`;
+}
+
+function blockRow(block, now) {
+  const tier = TIER_WORDS[block?.tier] || (block?.tier ? String(block.tier) : "tier unknown");
+  const requested = isNumber(block?.requestedAt) ? `requested ${securityClock(block.requestedAt, now)}` : "requested at an unknown time";
+  return `<li class="sec-row sec-row--stack sec-edge__item"><div><strong>${escapeHtml(block?.source || "Unknown address")}</strong>`
+    + `<span>${escapeHtml(`${tier} · ${requested} · ${expiryText(block?.expiresAt, now)}`)}</span>`
+    + `<span>${escapeHtml(`on: ${machineNames(block?.machines)}`)}</span></div>`
+    + `<div class="sec-edge__command">${commandBlock(block?.unblockCommand, "No command: the address isn't a single IP. See Unblocking by hand in the engine docs.")}</div></li>`;
+}
+
+function blocksPart(edge, alertsOk, now) {
+  const blocks = Array.isArray(edge.activeBlocks) ? edge.activeBlocks : null;
+  const title = blocks ? `Wazuh blocks requested (${edge.activeBlocksTruncated ? `more than ${blocks.length}` : blocks.length})` : "Wazuh blocks requested";
+  const parts = [`<h4>${escapeHtml(title)}</h4>`];
+  if (!blocks) {
+    parts.push(`<p class="sec-muted">${escapeHtml("Wazuh blocks: unknown. The engine didn't send them.")}</p>`);
+    return parts.join("");
+  }
+  if (!alertsOk) parts.push(`<p class="sec-edge__warn">${escapeHtml(blocks.length ? "This list may be out of date: the alert reader isn't reporting." : "None that the engine can see: the alert reader isn't reporting.")}</p>`);
+  else if (!blocks.length) parts.push(`<p class="sec-muted">${escapeHtml("No Wazuh blocks requested.")}</p>`);
+  if (edge.activeBlocksTruncated) parts.push(`<p class="sec-muted">${escapeHtml("The list is cut short: the engine sent more blocks than Helmsman shows.")}</p>`);
+  if (blocks.length) {
+    parts.push(`<ul class="sec-list">${blocks.map((block) => blockRow(block, now)).join("")}</ul>`);
+    parts.push(`<p class="sec-note">${escapeHtml(`${RUN_WHERE_BLOCKS} ${AFTER_REBOOT}`)}</p>`);
+  }
+  return parts.join("");
+}
+
+function scenarioText(scenario) {
+  return typeof scenario === "string" && scenario ? scenario.replace(/^crowdsecurity\//u, "") : "scenario unknown";
+}
+
+function bansPart(crowdsec, expanded) {
+  const cs = isObject(crowdsec) ? crowdsec : null;
+  const bans = cs && Array.isArray(cs.activeBans) ? cs.activeBans : [];
+  const title = cs && isNumber(cs.activeCount) ? `CrowdSec bans decided (${cs.activeCount.toLocaleString("en-US")})` : "CrowdSec bans decided";
+  const where = cs?.assetName || "the CrowdSec machine";
+  const body = [];
+  if (!cs || cs.state === "unknown" || (cs.state !== "ok" && cs.state !== "not_applicable")) {
+    body.push(`<p class="sec-muted">${escapeHtml("Can't see CrowdSec's bans right now.")}</p>`);
+  } else if (cs.state === "not_applicable") {
+    body.push(`<p class="sec-muted">${escapeHtml("CrowdSec isn't configured in the engine.")}</p>`);
+  } else {
+    if (!bans.length) body.push(`<p class="sec-muted">${escapeHtml("No CrowdSec bans decided.")}</p>`);
+    if (cs.activeBansTruncated) body.push(`<p class="sec-muted">${escapeHtml("The list is cut short: the engine sent more bans than Helmsman shows.")}</p>`);
+    if (bans.length) {
+      body.push(`<ul class="sec-list">${bans.map((ban) => `<li class="sec-row sec-row--stack sec-edge__item"><div><strong>${escapeHtml(ban?.value || "Unknown address")}</strong><span>${escapeHtml(`${scenarioText(ban?.scenario)} · ${banTimeLeft(ban?.duration)} left at the last read`)}</span></div><div class="sec-edge__command">${commandBlock(ban?.unblockCommand, "No command: not a single address. Find it with cscli decisions list.")}</div></li>`).join("")}</ul>`);
+      body.push(`<p class="sec-note">${escapeHtml(`Run as root on ${where}. Every ban command runs on this machine, whichever agent raised the ban.`)}</p>`);
+    }
+    const more = isNumber(cs.activeCount) ? cs.activeCount - bans.length : 0;
+    if (more > 0 && !cs.activeBansTruncated) body.push(`<p class="sec-muted">${escapeHtml(`and ${more} more not sent by the engine: cscli decisions list on ${where} shows them all.`)}</p>`);
+    const community = isNumber(cs.communityCount) ? `Community-list bans (${cs.communityCount.toLocaleString("en-US")}) aren't listed here.` : "Community-list bans aren't listed here.";
+    body.push(`<p class="sec-muted">${escapeHtml(`${community} To find one: cscli decisions list --ip <address> on ${where}.`)}</p>`);
+  }
+  return detailsSection(EDGE_BANS_SECTION, title, body.join(""), { open: expanded.has(EDGE_BANS_SECTION), className: "sec-edge-bans" });
+}
+
+function checksPart(edge) {
+  const parts = [];
+  const a = isObject(edge.allowlist) ? edge.allowlist : null;
+  if (a?.state === "issue") {
+    const names = (values) => (Array.isArray(values) && values.length ? values.join(", ") : "none");
+    parts.push(`<p class="sec-edge__warn">${escapeHtml(`Wazuh allowlist differs: missing ${names(a.missing)} · extra ${names(a.extra)}`)}</p>`);
+  }
+  const rows = Array.isArray(edge.readiness) ? edge.readiness.filter((r) => r?.state !== "ok" && r?.state !== "excluded") : [];
+  if (rows.length) {
+    parts.push(`<p class="sec-edge__warn">${escapeHtml(`Readiness: ${rows.map((r) => `${r?.assetName || r?.assetKey || "unknown machine"}: ${r?.reason || "reason not given"}`).join("; ")}`)}</p>`);
+  }
+  return parts.join("");
+}
+
+/**
+ * The Incidents page's Blocks and bans: every Wazuh block and CrowdSec ban the
+ * engine sends, each with its lift command. "" while loading, with no engine
+ * connected, or with no engine data at all (the page's outage banner says so).
+ */
+export function renderEdgeIncidentsSection(statusResponse, now = Date.now(), { expanded = new Set() } = {}) {
+  if (!statusResponse || statusResponse.reason === "NOT_CONFIGURED" || !isObject(statusResponse.engine)) return "";
+  const { edge, alertsOk, asOf } = edgeOf(statusResponse);
+  const shell = (body) => `<section class="sec-card sec-edge" data-security-section="edge-incidents" aria-labelledby="sec-edge-incidents-title"><h3 id="sec-edge-incidents-title">Blocks and bans</h3>${body}</section>`;
+  if (!edge) return shell(`<p class="sec-muted">${escapeHtml("Edge status: unknown. The engine didn't send it.")}</p>`);
+  if (edge.state === "not_applicable") return shell(`<p class="sec-muted">${escapeHtml("Edge protection isn't set up in the engine.")}</p>`);
+  if (edge.state === "unknown") return shell(`<p class="sec-edge__warn">${escapeHtml(`Edge status: unknown. ${edge.reason || "The engine didn't say why."}`)}</p>`);
+  const dated = asOf !== null ? `<p class="sec-edge__warn">${escapeHtml(`Commands below come from engine data as of ${securityClock(asOf, now)}.`)}</p>` : "";
+  return `${shell(`${dated}${blocksPart(edge, alertsOk, now)}${checksPart(edge)}`)}${bansPart(edge.crowdsec, expanded)}`;
 }

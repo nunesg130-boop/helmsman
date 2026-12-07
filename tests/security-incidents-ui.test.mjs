@@ -606,3 +606,11 @@ test("detail gone, loading and out of date", () => {
   const stale = response({ ...incident(1), timeline: [] }, { available: false, reason: "UNREACHABLE", lastGoodAt: ISO(NOW - 50 * MINUTE) });
   assert.match(plain(renderIncidentDetail({ detail: stale, now: NOW })), /Security engine not reporting since/u);
 });
+
+test("Blocks and bans sits between Open and Detection", () => {
+  const engine = { ...statusEngine(), edge: { state: "not_applicable" } };
+  const html = renderSecurityIncidents({ open: list([]), status: response(engine), now: NOW });
+  const at = (needle) => html.indexOf(needle);
+  assert.ok(at('data-security-section="edge-incidents"') > at('data-security-section="open-incidents"'));
+  assert.ok(at('data-security-section="detection"') > at('data-security-section="edge-incidents"'));
+});

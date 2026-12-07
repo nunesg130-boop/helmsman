@@ -19,6 +19,7 @@ import {
   securityClock,
   securityTime
 } from "./security.js";
+import { renderEdgeIncidentsSection } from "./security-edge.js";
 
 export const SECURITY_OPEN_INCIDENTS_PATH = "/api/v2/security/incidents?state=open&page=1&pageSize=200";
 
@@ -365,6 +366,7 @@ export function renderSecurityIncidents(view = {}) {
       ${cut ? `<p class="sec-muted">${escapeHtml(`The list is cut short: ${cut}.`)}</p>` : ""}
       ${openList}
     </section>
+    ${renderEdgeIncidentsSection(view.status, now, { expanded })}
     ${detectionCard(view.status, now, { covered })}
     ${accepted}
     ${closed}

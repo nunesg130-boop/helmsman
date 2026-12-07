@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EDGE_GAPS_TEXT, edgeOf, edgeRowWord, renderEdgeCard } from "../src/ui/security-edge.js";
+import { EDGE_GAPS_TEXT, banTimeLeft, commandBlock, edgeOf, edgeRowWord, renderEdgeCard, renderEdgeIncidentsSection } from "../src/ui/security-edge.js";
 import { securityClock } from "../src/ui/security.js";
-import { edgeFixture, statusResponse, T, MIN } from "./fixtures/security-edge.mjs";
+import { edgeFixture, machine, statusResponse, wazuhCommand, T, MIN } from "./fixtures/security-edge.mjs";
 
 const card = (edge, options) => renderEdgeCard({ status: statusResponse(edge, options), now: T });
 const alertsDown = [{ name: "alerts", state: "unknown", reason: "no recent read", lastOkAt: T - 90 * MIN }];
@@ -140,4 +140,157 @@ test("edgeOf reads the cache wrapper", () => {
   assert.equal(stale.alertsOk, false);
   assert.equal(edgeOf(statusResponse(null)).known, false);
   assert.equal(edgeOf(null).known, false);
+});
+
+// ------------------------------------------------- Incidents: blocks and bans --
+
+const section = (edge, options = {}, extra = {}) => renderEdgeIncidentsSection(statusResponse(edge, options), T, extra);
+const RUN_WHERE = "Run as root on each machine listed. On a VM without SSH, run it from the node; see Unblocking by hand in the engine docs.";
+const esc = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+
+test("a block lists every machine, its tier word, times and command", () => {
+  const names = Array.from({ length: 12 }, (_, i) => `m${i + 1}`);
+  const edge = edgeFixture();
+  edge.activeBlocks[0].machines = names.map(machine);
+  const html = section(edge);
+  for (const name of names) assert.match(html, new RegExp(`\\b${name}\\b`));
+  assert.doesNotMatch(html, /and \d+ more machines/);
+  assert.match(html, /blocked everywhere/);
+  assert.match(html, /this machine only/);
+  assert.match(html, new RegExp(`until ${securityClock(T + 2 * MIN, T).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(html, /at least 1 h, end unknown/);
+  assert.ok(html.includes(esc(RUN_WHERE)));
+  assert.match(html, /After a reboot the block is gone, but run it anyway: it clears the entry here\./);
+  assert.ok(html.includes(esc(wazuhCommand("10.20.0.77"))));
+});
+
+test("Review Focus 2: an expiry in the past stays listed", () => {
+  const edge = edgeFixture();
+  edge.activeBlocks[0].expiresAt = T - MIN;
+  const html = section(edge);
+  assert.match(html, /10\.20\.0\.77/);
+  assert.match(html, /end time passed, no lift reported/);
+});
+
+test("Review Focus 3: machines empty or null still show the command", () => {
+  for (const machines of [[], null]) {
+    const edge = edgeFixture();
+    edge.activeBlocks[0].machines = machines;
+    const html = section(edge);
+    assert.match(html, /on: unknown machines/);
+    assert.ok(html.includes(esc(wazuhCommand("10.20.0.77"))));
+  }
+});
+
+test("a null command explains itself and has no Copy button", () => {
+  const edge = edgeFixture();
+  edge.activeBlocks = [{ ...edge.activeBlocks[0], unblockCommand: null }];
+  const html = section(edge);
+  assert.match(html, /No command: the address isn(?:&#039;)t a single IP\. See Unblocking by hand in the engine docs\./);
+  const blocksPart = html.slice(0, html.indexOf("CrowdSec bans"));
+  assert.doesNotMatch(blocksPart, /copy-command/);
+});
+
+test("commandBlock renders the command then its Copy button, or the empty text", () => {
+  const html = commandBlock("cscli decisions delete --ip 203.0.113.7", "none");
+  assert.match(html, /^<pre class="sec-command"><code>cscli decisions delete --ip 203\.0\.113\.7<\/code><\/pre><button type="button" class="button button--small" data-security-action="copy-command">Copy<\/button>/);
+  assert.doesNotMatch(commandBlock(null, "No command."), /button/);
+});
+
+test("bans are collapsed by default and open when expanded has incidents-bans", () => {
+  const closed = section(edgeFixture());
+  assert.match(closed, /<details class="[^"]*" data-security-section="incidents-bans">/);
+  const open = section(edgeFixture(), {}, { expanded: new Set(["incidents-bans"]) });
+  assert.match(open, /data-security-section="incidents-bans" open>/);
+});
+
+test("a ban row shows the scenario without crowdsecurity/, time left, its command and where to run it", () => {
+  const html = section(edgeFixture());
+  assert.match(html, /http-probing/);
+  assert.doesNotMatch(html, /crowdsecurity\//);
+  assert.match(html, /about 3 h 52 min left at the last read/);
+  assert.ok(html.includes("cscli decisions delete --ip 203.0.113.7"));
+  assert.match(html, /Run as root on caddy\. Every ban command runs on this machine, whichever agent raised the ban\./);
+  assert.match(html, /198\.51\.100\.0\/24[\s\S]*No command: not a single address/);
+  const edge = edgeFixture();
+  edge.crowdsec.assetName = null;
+  assert.match(section(edge), /Run as root on the CrowdSec machine\./);
+});
+
+test("ban list: and N more, and the community-list note", () => {
+  const html = section(edgeFixture());
+  assert.match(html, /and 7 more not sent by the engine/);
+  assert.match(html, /Community-list bans \(15,040\) aren(?:&#039;)t listed here/);
+  assert.match(html, /cscli decisions list --ip &lt;address&gt; on caddy/);
+  const all = edgeFixture();
+  all.crowdsec.activeCount = 3;
+  assert.doesNotMatch(section(all), /more not sent/);
+});
+
+test("truncation flags show the cut note", () => {
+  assert.match(section(edgeFixture({ activeBlocksTruncated: true })), /The list is cut short/);
+  const edge = edgeFixture();
+  edge.crowdsec.activeBansTruncated = true;
+  assert.match(section(edge), /The list is cut short/);
+});
+
+test("allowlist and readiness detail only when not ok", () => {
+  const quiet = section(edgeFixture());
+  assert.doesNotMatch(quiet, /Wazuh allowlist differs/);
+  assert.match(quiet, /old[\s\S]*iptables not installed/);
+  assert.doesNotMatch(quiet, /pihole/);
+  const edge = edgeFixture({ allowlist: { state: "issue", reason: "differs", missing: ["10.20.0.4"], extra: ["10.20.0.0/24"], checkedAt: T } });
+  edge.readiness = edge.readiness.filter((r) => r.state !== "issue");
+  const html = section(edge);
+  assert.match(html, /Wazuh allowlist differs: missing 10\.20\.0\.4 · extra 10\.20\.0\.0\/24/);
+  assert.doesNotMatch(html, /Readiness:/);
+});
+
+test("empty and unknown wordings", () => {
+  const empty = edgeFixture({ activeBlocks: [] });
+  empty.crowdsec = { ...empty.crowdsec, activeBans: [], activeCount: 0 };
+  const quiet = section(empty);
+  assert.match(quiet, /No Wazuh blocks requested\./);
+  assert.match(quiet, /No CrowdSec bans decided\./);
+  assert.match(section(empty, { sources: alertsDown }), /None that the engine can see: the alert reader isn(?:&#039;)t reporting\./);
+  const blind = edgeFixture();
+  blind.crowdsec = { ...blind.crowdsec, state: "unknown", activeBans: [], activeCount: null };
+  assert.match(section(blind), /Can(?:&#039;)t see CrowdSec(?:&#039;)s bans right now\./);
+});
+
+test("not set up and unknown edge give one line, no lists", () => {
+  assert.match(section({ state: "not_applicable" }), /Edge protection isn(?:&#039;)t set up in the engine\./);
+  assert.match(section(null), /Edge status: unknown/);
+  assert.equal(renderEdgeIncidentsSection(null, T), "");
+});
+
+test("Review Focus 5: last-good data keeps the section with a dated note", () => {
+  const html = section(edgeFixture(), { available: false, lastGoodAt: T - 30 * MIN });
+  assert.match(html, new RegExp(`Commands below come from engine data as of ${securityClock(T - 30 * MIN, T).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`));
+  assert.match(html, /copy-command/);
+});
+
+test("Review Focus 1: hostile text is escaped", () => {
+  const edge = edgeFixture();
+  edge.activeBlocks[0].unblockCommand = "x <img src=x onerror=alert(1)>";
+  edge.crowdsec.activeBans[0].scenario = "<b>bad</b>";
+  edge.activeBlocks[0].machines = [machine("<script>")];
+  const html = section(edge);
+  assert.doesNotMatch(html, /<img|<b>bad|<script>/);
+  assert.match(html, /&lt;img/);
+  assert.match(html, /&lt;b&gt;bad/);
+});
+
+test("no forbidden words in the section", () => {
+  const html = section(edgeFixture());
+  assert.doesNotMatch(html, FORBIDDEN);
+  assert.equal(blockedOutsideTier(html), null);
+});
+
+test("banTimeLeft parses CrowdSec durations", () => {
+  assert.equal(banTimeLeft("3h52m10.5s"), "about 3 h 52 min");
+  assert.equal(banTimeLeft("45m3s"), "about 45 min");
+  assert.equal(banTimeLeft("30s"), "less than a minute");
+  assert.equal(banTimeLeft("weird"), "weird");
+  assert.equal(banTimeLeft(null), "unknown");
 });
