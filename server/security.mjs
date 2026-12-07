@@ -238,6 +238,9 @@ const NUMBER = "number";
 const BOOLEAN = "boolean";
 const SCALAR = "scalar"; // string, number, boolean or null
 const REDACTED = "redacted"; // free-text error that may quote a URL or key
+// A shell command shown to copy and run as root: kept whole or dropped (null),
+// never cut, since a shortened command pasted as root could do something else.
+const COMMAND = "command";
 const arrayOf = (item) => ({ array: item });
 const objectOf = (fields) => ({ fields });
 
@@ -257,6 +260,12 @@ function normalizeValue(value, schema) {
     if (typeof value === "number") return Number.isFinite(value) ? value : null;
     return typeof value === "boolean" ? value : null;
   }
+  if (schema === COMMAND) {
+    // Whole or nothing: a control character would change what runs, so it
+    // drops the command rather than being rewritten.
+    if (typeof value !== "string" || /[\u0000-\u001f\u007f-\u009f]/u.test(value)) return null;
+    return Array.from(value).length <= SECURITY_RESPONSE_LIMITS.maximumStringLength ? value : null;
+  }
   if (schema === REDACTED) {
     return typeof value === "string"
       ? redactLogText(value, SECURITY_RESPONSE_LIMITS.maximumStringLength)
@@ -272,6 +281,9 @@ function normalizeValue(value, schema) {
   const out = {};
   for (const [key, fieldSchema] of Object.entries(schema.fields)) {
     if (Object.hasOwn(value, key)) out[key] = normalizeValue(value[key], fieldSchema);
+    // A command the engine sent but Helmsman wouldn't show is marked, so the
+    // page says it was dropped instead of giving a wrong reason.
+    if (fieldSchema === COMMAND && typeof value[key] === "string" && out[key] === null) out[`${key}Dropped`] = true;
   }
   return out;
 }
@@ -413,6 +425,35 @@ const INCIDENT_FIELDS = {
 };
 const STATUS_ROW = objectOf({ name: STRING, state: STRING, reason: REDACTED, lastOkAt: NUMBER });
 const NOTIFY_CHANNEL = objectOf({ configured: BOOLEAN, lastOkAt: NUMBER, lastError: REDACTED });
+
+// GET /api/v1/detection/status `edge` (helmsman-security src/edge/cycle.mjs
+// status(), src/api/public.mjs edgeStatus()).
+const EDGE = objectOf({
+  state: STRING,
+  reason: REDACTED,
+  crowdsec: objectOf({
+    state: STRING,
+    reason: REDACTED,
+    lastOkAt: NUMBER,
+    assetName: STRING,
+    activeBans: arrayOf(objectOf({ value: STRING, scenario: STRING, duration: STRING, unblockCommand: COMMAND })),
+    activeCount: NUMBER,
+    lastTwoDays: NUMBER,
+    byScenario: arrayOf(objectOf({ scenario: STRING, count: NUMBER })),
+    communityCount: NUMBER
+  }),
+  allowlist: objectOf({ state: STRING, reason: REDACTED, missing: arrayOf(STRING), extra: arrayOf(STRING), checkedAt: NUMBER }),
+  readiness: arrayOf(objectOf({ assetKey: STRING, assetName: STRING, state: STRING, reason: REDACTED })),
+  readinessCheckedAt: NUMBER,
+  activeBlocks: arrayOf(objectOf({
+    source: STRING,
+    tier: STRING,
+    machines: arrayOf(objectOf({ assetKey: STRING, assetName: STRING, agentName: STRING })),
+    requestedAt: NUMBER,
+    expiresAt: NUMBER,
+    unblockCommand: COMMAND
+  }))
+});
 
 const RESPONSE_SCHEMAS = Object.freeze({
   health: objectOf({ ok: BOOLEAN, version: STRING, lastCycleAt: NUMBER, reason: STRING }),
@@ -601,7 +642,8 @@ const RESPONSE_SCHEMAS = Object.freeze({
     }),
     router: objectOf({ state: STRING, reason: REDACTED }),
     routerVpn: objectOf({ state: STRING, reason: REDACTED }),
-    notify: objectOf({ homeAssistant: NOTIFY_CHANNEL, discord: NOTIFY_CHANNEL })
+    notify: objectOf({ homeAssistant: NOTIFY_CHANNEL, discord: NOTIFY_CHANNEL }),
+    edge: EDGE
   }),
   detectionEvents: objectOf({
     items: arrayOf(objectOf({
@@ -644,6 +686,14 @@ export function normalizeSecurityResponse(routeId, payload) {
     && Array.isArray(payload.items)
     && payload.items.length > SECURITY_RESPONSE_LIMITS.maximumArrayLength) {
     normalized.truncated = true;
+  }
+
+  // Edge lists beyond the array cap are reported as cut, never as complete.
+  if (routeId === "detectionStatus" && normalized.edge && payload.edge && typeof payload.edge === "object") {
+    const over = (list) => Array.isArray(list) && list.length > SECURITY_RESPONSE_LIMITS.maximumArrayLength;
+    if (over(payload.edge.activeBlocks)) normalized.edge.activeBlocksTruncated = true;
+    if (over(payload.edge.readiness)) normalized.edge.readinessTruncated = true;
+    if (normalized.edge.crowdsec && over(payload.edge.crowdsec?.activeBans)) normalized.edge.crowdsec.activeBansTruncated = true;
   }
 
   if (Buffer.byteLength(JSON.stringify(normalized), "utf8") > SECURITY_RESPONSE_LIMITS.maximumBodyBytes) {

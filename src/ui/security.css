@@ -747,3 +747,81 @@
     transition: none;
   }
 }
+
+/* Edge protection card (Overview). Same rows and chips as Detection. */
+.sec-edge__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.sec-edge__warn,
+.sec-row span.sec-edge__warn {
+  margin: 0;
+  color: var(--sec-warning);
+  font-size: 13px;
+}
+
+.sec-edge__link {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 560;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sec-edge__link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sec-edge__link:focus-visible {
+  border-radius: var(--radius-sm, 10px);
+  outline: 2px solid var(--sec-info);
+  outline-offset: 3px;
+}
+
+/* Incidents: blocks and bans. A lift command is shown whole and wraps, so it
+   reads at phone width without sideways scrolling. */
+.sec-edge h4 {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  font-weight: 620;
+}
+
+.sec-edge__item > div:first-child {
+  flex-basis: 100%;
+}
+
+.sec-edge__command {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 6px;
+  justify-items: start;
+  min-width: 0;
+}
+
+.sec-command {
+  width: 100%;
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm, 10px);
+  background: var(--sec-row-hover);
+  color: var(--text);
+  font: 11.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: all;
+}
+
+.sec-edge__command .button {
+  min-height: 36px;
+}

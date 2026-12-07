@@ -493,3 +493,54 @@ test("the demo incident routes serve last-good data when the engine is down", { 
     await demo.stop();
   }
 });
+
+async function edgeStatusFrom(options) {
+  const demo = await startDemo({ port: 0, ...options });
+  try {
+    const login = await request(demo, "/api/v2/auth/jellyfin/login", "POST", {
+      username: demo.username,
+      password: demo.password,
+      deviceName: "Edge test",
+      origin: demo.origin
+    });
+    const auth = { cookie: String(login.headers["set-cookie"][0]).split(";", 1)[0], csrf: login.json.csrfToken };
+    const status = await request(demo, "/api/v2/security/detection/status", "GET", undefined, auth);
+    assert.equal(status.status, 200, JSON.stringify(status.json));
+    return status.json.engine;
+  } finally {
+    await demo.stop();
+  }
+}
+
+test("demo detection status carries edge per the spec", { timeout: 60_000 }, async () => {
+  const { edge } = await edgeStatusFrom({});
+  assert.equal(edge.crowdsec.state, "ok");
+  assert.equal(edge.crowdsec.activeBans.length, 3);
+  assert.equal(edge.crowdsec.activeCount, 8);
+  assert.equal(edge.crowdsec.activeBans.filter((ban) => ban.unblockCommand === null).length, 1);
+  assert.equal(edge.allowlist.state, "ok");
+  assert.equal(edge.readiness.filter((row) => row.state === "issue").length, 1);
+  assert.equal(edge.readiness.filter((row) => row.state === "excluded").length, 1);
+  assert.equal(edge.activeBlocks.length, 2);
+  const everywhere = edge.activeBlocks.find((block) => block.tier === "everywhere");
+  const local = edge.activeBlocks.find((block) => block.tier === "local");
+  assert.equal(everywhere.machines.length, 3);
+  assert.equal(typeof everywhere.expiresAt, "number");
+  assert.equal(local.expiresAt, null);
+  assert.match(local.unblockCommand, /^cd \/var\/ossec && echo '.*' \| active-response\/bin\/firewall-drop$/u);
+});
+
+test("--edge-unknown makes CrowdSec and the alerts source unknown", { timeout: 60_000 }, async () => {
+  const engine = await edgeStatusFrom({ edgeUnknown: true });
+  assert.equal(engine.edge.crowdsec.state, "unknown");
+  assert.equal(engine.edge.crowdsec.activeCount, null);
+  assert.equal(engine.sources.find((source) => source.name === "alerts").state, "unknown");
+});
+
+test("demo edge uses only placeholder addresses and names", { timeout: 60_000 }, async () => {
+  const { edge } = await edgeStatusFrom({});
+  const json = JSON.stringify(edge);
+  const placeholder = /^(192\.0\.2|198\.51\.100|203\.0\.113|10\.20\.0)\./u;
+  for (const [ip] of json.matchAll(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/gu)) assert.match(ip, placeholder, ip);
+  for (const [host] of json.matchAll(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:com|net|org|io)\b/gu)) assert.match(host, /\.example\.com$/u, host);
+});
