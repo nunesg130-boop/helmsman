@@ -261,7 +261,7 @@ export async function performLokiUpstreamRequest({
     verifiedSocket?.destroy();
     throw error;
   }
-  const safeVersion = typeof version === "string" && VERSION.test(version) ? version : "1.24.0";
+  const safeVersion = typeof version === "string" && VERSION.test(version) ? version : "1.24.1";
   const headers = {
     Host: target.authority,
     Accept: "application/json,text/plain",
