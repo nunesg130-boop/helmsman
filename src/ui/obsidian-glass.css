@@ -867,18 +867,6 @@ body::after {
   color: #c1c1c7;
 }
 
-.hero-progress,
-.download-progress,
-.media-overview-download__progress,
-.storage-usage {
-  background: rgba(255, 255, 255, 0.09);
-}
-
-:is(.hero-progress, .download-progress, .media-overview-download__progress, .storage-usage) > span {
-  background: linear-gradient(90deg, #42c880, #77ebb0);
-  box-shadow: 0 0 12px rgba(92, 227, 149, 0.12);
-}
-
 .media-home-card--services .operations-service {
   min-height: 49px;
   padding: 7px 10px;

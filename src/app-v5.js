@@ -9163,13 +9163,11 @@ function updateChrome() {
     ? [...infrastructure.targets, ...portainers]
     : normalized.services;
   updateMonitorSummary({ infrastructureWorkspace, systemWorkspace, overall, services: monitoredConnections, summaryText });
-  const initials = String(state.status?.authentication?.ownerName || "HM").split(/\s+/u).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "HM";
-  sessionButton.querySelector("span").textContent = initials;
   sessionButton.disabled = !authenticated;
   sessionButton.setAttribute("aria-disabled", authenticated ? "false" : "true");
-  sessionButton.setAttribute("aria-label", authenticated ? `Signed in${state.status?.authentication?.ownerName ? ` as ${state.status.authentication.ownerName}` : ""}. Open access settings` : "Browser session unavailable until signed in");
+  sessionButton.setAttribute("aria-label", authenticated ? "Settings" : "Settings unavailable until signed in");
   document.documentElement.dataset.auth = authenticated ? "signed-in" : "signed-out";
-  sessionButton.setAttribute("title", authenticated ? "Browser session settings" : "Sign in to manage browser sessions");
+  sessionButton.setAttribute("title", authenticated ? "Settings" : "Sign in to open settings");
   if (privacyButton) {
     const alertCount = systemWorkspace ? infrastructureCount + count : infrastructureWorkspace ? infrastructureCount : count;
     const alertDot = privacyButton.querySelector(".secure-indicator");
@@ -9225,10 +9223,9 @@ function updateOverviewVolatile(snapshot) {
   snapshot.incidents.forEach((incident, index) => {
     const row = incidentRows[index];
     if (!row) return;
-    const occurrence = [...row.querySelectorAll(".operations-evidence li")]
-      .find((entry) => /^Observed \d+ times$/u.test(entry.textContent));
+    const occurrence = row.querySelector(".operations-incident__count");
     if (occurrence && incident.occurrenceCount > 1) {
-      occurrence.textContent = `Observed ${incident.occurrenceCount} times`;
+      occurrence.textContent = `Seen ${incident.occurrenceCount} times`;
     }
     updateTimeElement(
       row.querySelector("footer span:nth-child(2) time"),
@@ -9496,20 +9493,11 @@ function updateInfrastructureVolatile() {
     setInfrastructureMetric("storage", snapshot.metrics.storagePercent === null ? "Waiting" : `${snapshot.metrics.storagePercent.toLocaleString()}%`);
     setInfrastructureMetric("failed-tasks", snapshot.metrics.failedTasks === null ? "Waiting" : snapshot.metrics.failedTasks.toLocaleString());
     setInfrastructureMetric("backup-issues", snapshot.metrics.backupIssues === null ? "Waiting" : snapshot.metrics.backupIssues.toLocaleString());
-    setInfrastructureDetail("guests", snapshot.metrics.guestTotal === null
-      ? "VM and container inventory"
-      : `${snapshot.metrics.virtualMachineTotal ?? 0} VM · ${snapshot.metrics.containerTotal ?? 0} LXC · ${snapshot.metrics.guestsStopped ?? 0} stopped`);
-    setInfrastructureDetail("node-memory", snapshot.metrics.nodeMemoryUsedBytes === null
-      ? "Aggregate use"
-      : `${formatMetricBytes(snapshot.metrics.nodeMemoryUsedBytes)} used`);
-    setInfrastructureDetail("storage", snapshot.metrics.storageWarnings
-      ? `${snapshot.metrics.storageWarnings} unavailable storage entr${snapshot.metrics.storageWarnings === 1 ? "y" : "ies"}`
-      : snapshot.metrics.storageUsedBytes !== null && snapshot.metrics.storageTotalBytes !== null
-        ? `${formatMetricBytes(snapshot.metrics.storageUsedBytes)} of ${formatMetricBytes(snapshot.metrics.storageTotalBytes)}`
-        : "Across active storage");
-    setInfrastructureDetail("backups", snapshot.metrics.lastBackupSuccessAgeSeconds === null
-      ? "No successful-backup age reported"
-      : `Last success ${formatMetricDuration(snapshot.metrics.lastBackupSuccessAgeSeconds)} ago`);
+    // Signal tiles carry a subtitle only for unavailable storage; when that
+    // clears, the next structural render removes it.
+    if (snapshot.metrics.storageWarnings) {
+      setInfrastructureDetail("storage", `${snapshot.metrics.storageWarnings} unavailable storage entr${snapshot.metrics.storageWarnings === 1 ? "y" : "ies"}`);
+    }
     const checked = main.querySelector("[data-infrastructure-checked] time");
     updateTimeElement(checked, latestInfrastructureCheck(snapshot.targets, portainers), "Waiting for data", formatAssessmentTime);
     for (const element of main.querySelectorAll("[data-infrastructure-target-id]")) {

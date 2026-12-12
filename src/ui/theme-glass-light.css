@@ -755,6 +755,7 @@ html[data-theme="glass-light"] .infrastructure-onboarding > p{color:var(--muted)
 html[data-theme="glass-light"] .infrastructure-onboarding li{border:1px solid var(--line);border-radius:22px;background:rgba(30, 62, 46, 0.04);color:var(--text-soft)}
 html[data-theme="glass-light"] .infrastructure-onboarding li span{border-radius:12px;background:var(--accent-soft);color:var(--accent)}
 html[data-theme="glass-light"] .proxmox-section__heading p,html[data-theme="glass-light"] .proxmox-storage-panel > header p{color:var(--muted)}
+html[data-theme="glass-light"] .proxmox-storage-list .storage-usage{background:none}
 html[data-theme="glass-light"] .proxmox-storage-list article.is-limited progress::-webkit-progress-value{background:var(--warning)}
 html[data-theme="glass-light"] .proxmox-storage-list article.is-limited progress::-moz-progress-bar{background:var(--warning)}
 html[data-theme="glass-light"] .proxmox-storage-list article.is-down progress::-webkit-progress-value{background:var(--danger)}
@@ -1372,8 +1373,6 @@ html[data-theme="glass-light"] .media-overview-resume{border:1px solid var(--lin
 html[data-theme="glass-light"] .media-overview-resume::after{background:linear-gradient(90deg, rgba(7, 7, 8, 0.92), rgba(7, 7, 8, 0.28) 58%, rgba(7, 7, 8, 0.04))}
 html[data-theme="glass-light"] .media-home-card--continue .hero-content h3{color:#fff}
 html[data-theme="glass-light"] .media-home-card--continue .hero-content > p,html[data-theme="glass-light"] .hero-meta{color:#c1c1c7}
-html[data-theme="glass-light"] .hero-progress,html[data-theme="glass-light"] .download-progress,html[data-theme="glass-light"] .media-overview-download__progress,html[data-theme="glass-light"] .storage-usage{background:rgba(255, 255, 255, 0.09)}
-html[data-theme="glass-light"] :is(.hero-progress, .download-progress, .media-overview-download__progress, .storage-usage) > span{background:linear-gradient(90deg, #42c880, #77ebb0);box-shadow:0 0 12px rgba(92, 227, 149, 0.12)}
 html[data-theme="glass-light"] .operations-service__mark,html[data-theme="glass-light"] .media-home-card--services .operations-service__mark,html[data-theme="glass-light"] .service-card-v5__letter,html[data-theme="glass-light"] .logging-source-card__mark,html[data-theme="glass-light"] .infrastructure-target__mark,html[data-theme="glass-light"] .portainer-environment-mark,html[data-theme="glass-light"] .environment-card__icon,html[data-theme="glass-light"] .node-mark,html[data-theme="glass-light"] .detail-modal-mark,html[data-theme="glass-light"] .infrastructure-overview-workload__mark,html[data-theme="glass-light"] .media-overview-event__mark{border:0;border-radius:0;background:transparent;box-shadow:none}
 html[data-theme="glass-light"] .service-brand-icon--light-plate,html[data-theme="glass-light"] .service-brand-icon__fallback,html[data-theme="glass-light"] .proxmox-hero__mark,html[data-theme="glass-light"] .portainer-mark,html[data-theme="glass-light"] .portainer-mark--hero,html[data-theme="glass-light"] .portainer-container-mark,html[data-theme="glass-light"] .logging-connector-mark,html[data-theme="glass-light"] .modal-card__header .service-card-v5__letter{border:0;border-radius:0;background:transparent;box-shadow:none}
 html[data-theme="glass-light"] .operations-service__copy strong,html[data-theme="glass-light"] .media-overview-event__copy strong,html[data-theme="glass-light"] .pipeline-title,html[data-theme="glass-light"] .request-title,html[data-theme="glass-light"] .workload-name{color:#1d2823}
@@ -2138,6 +2137,13 @@ html[data-theme="glass-light"] .mobile-nav-sheet__link.is-active{border-color:va
 html[data-theme="glass-light"] .infrastructure-signal-row__link::after{border-radius:inherit}
 html[data-theme="glass-light"] .system-pipeline-list small,html[data-theme="glass-light"] .system-service-list small{color:#4d6a5c}
 html[data-theme="glass-light"] .setup-v5__header .section-kicker,html[data-theme="glass-light"] .setup-v5 .section-kicker{color:#4d6a5c}
+html[data-theme="glass-light"] .profile-button.topbar-settings-button{border-color:var(--line);background:rgba(30, 62, 46, 0.021);color:inherit}
+html[data-theme="glass-light"] .profile-button.topbar-settings-button:is(:hover, :focus-visible){border-color:var(--line-strong);background:rgba(30, 62, 46, 0.063)}
+html[data-theme="glass-light"] .helmsman-search__field kbd{border-color:var(--line);background:transparent;color:#4d6a5c}
+html[data-theme="glass-light"] .media-overview-events .media-overview-event{background:transparent}
+html[data-theme="glass-light"] .media-overview-events .media-overview-event:is(:hover, :focus-visible){background:rgba(30, 62, 46, 0.046)}
+html[data-theme="glass-light"] .operations-reports.is-compact,html[data-theme="glass-light"] .operations-incidents__list .operations-reports.is-compact{border:0;border-radius:0;background:none}
+html[data-theme="glass-light"] .operations-incidents__list .operations-incident footer .operations-incident__count{color:inherit}
 
 /* ---- hand-written: scripts/themes/glass-shared.css ---- */
 /* ======================================================================

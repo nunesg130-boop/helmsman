@@ -477,8 +477,8 @@ assert.match(rendered, /Stack assessment/u);
 assert.match(rendered, /Part of your media pipeline needs attention/u);
 assert.match(rendered, /Needs attention/u);
 assert.match(rendered, /Seerr discovery is limited/u);
-assert.match(rendered, /HTTP 500/u);
-assert.match(rendered, /Observed 47 times/u);
+assert.doesNotMatch(rendered, /operations-evidence/u, "the Overview incident card leaves codes to the Incidents page");
+assert.match(rendered, /Seen 47 times/u);
 assert.match(rendered, /Media pipeline/u);
 assert.match(rendered, /Service health/u);
 assert.match(rendered, /aria-label="Seerr connection health: Connected"/u);
@@ -589,8 +589,8 @@ assert.deepEqual(
 const renderedArrWarning = renderOperationsOverview(arrWarningSnapshot);
 assert.doesNotMatch(renderedArrWarning, /HTTP 100/u, "a missing HTTP status must not be rendered as HTTP 100");
 assert.doesNotMatch(renderedArrWarning, /health is unavailable/u, "a reported Arr warning is not an unavailable health endpoint");
-assert.match(renderedArrWarning, /Observed 8 times/u, "poll observations must not be confused with warning count");
-assert.match(renderedArrWarning, /Review Radarr System → Status/u);
+assert.match(renderedArrWarning, /Seen 8 times/u, "poll observations must not be confused with warning count");
+assert.doesNotMatch(renderedArrWarning, /operations-next-step/u, "the Overview incident card leaves generic next steps to the Incidents page");
 assert.match(renderedArrWarning, /Reported by Radarr/u);
 assert.match(renderedArrWarning, /Download client uses a root folder\./u);
 assert.match(renderedArrWarning, /DownloadClientCheck &lt;\/small&gt;&lt;img src=x onerror=&quot;report-source-xss&quot;&gt;/u);
@@ -835,11 +835,11 @@ assert.match(renderedInfrastructure, /Infrastructure assessment/u);
 assert.match(renderedInfrastructure, /class="page operations-page infrastructure-page infrastructure-bento has-single-provider"/u, "Infrastructure Overview must expose its bento layout state");
 assert.match(renderedInfrastructure, /infrastructure-assessment-card/u);
 assert.match(renderedInfrastructure, /infrastructure-signals-card/u);
-assert.match(renderedInfrastructure, /infrastructure-signal-row__copy/u, "signal helper text must stay grouped with its label");
+assert.match(renderedInfrastructure, /infrastructure-signal-row__copy/u, "signal labels keep their copy wrapper");
 assert.match(
   renderedInfrastructure,
-  /infrastructure-signal-row__copy[^>]*><span class="infrastructure-signal-row__label">Nodes online<\/span><small>Across discovered environments<\/small><\/span><\/dt><dd><strong/u,
-  "signal values must render separately from stacked label copy"
+  /infrastructure-signal-row__copy[^>]*><span class="infrastructure-signal-row__label">Nodes online<\/span><\/span><\/dt><dd><strong/u,
+  "signal rows show a label and a value, without helper subtitles"
 );
 assert.match(renderedInfrastructure, /infrastructure-proxmox-card/u);
 assert.match(renderedInfrastructure, /infrastructure-workloads-card/u);

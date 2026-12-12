@@ -377,10 +377,16 @@ function durationLabel(firstSeen, finishedAt) {
   return `${hours}h${remainder ? ` ${remainder}m` : ""}`;
 }
 
+// Connections added more than once (Loki, Proxmox, Portainer) carry a
+// generated id such as "loki-8c3b97db-e768-…"; the id suffix means nothing to
+// a person, so the fallback name drops it.
+const GENERATED_ID_SUFFIX = /[-_.](?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{12,})$/iu;
+
 function serviceIdentity(value) {
   const id = safeIdentifier(value, "service");
-  const known = SERVICE_COPY[id];
-  const name = known?.name || boundedText(id, "Service", 50).replace(/(^|[-_.])([a-z])/gu, (_match, prefix, letter) => `${prefix === "-" ? " " : prefix}${letter.toUpperCase()}`);
+  const base = id.replace(GENERATED_ID_SUFFIX, "") || id;
+  const known = SERVICE_COPY[id] || SERVICE_COPY[base];
+  const name = known?.name || boundedText(base, "Service", 50).replace(/(^|[-_.])([a-z])/gu, (_match, prefix, letter) => `${prefix === "-" ? " " : prefix}${letter.toUpperCase()}`);
   return { id, name, role: known?.role || "Connected service" };
 }
 
@@ -1281,12 +1287,12 @@ export function renderReportIgnoreButton(report) {
   return `<button class="operations-report__ignore" type="button" data-action="acknowledge-report" data-report-id="${escapeOperationsHtml(report.id)}" title="Stop this warning from affecting system health">Ignore</button>`;
 }
 
-export function renderOperationsReports(value, serviceName = "Service") {
+export function renderOperationsReports(value, serviceName = "Service", { compact = false } = {}) {
   const reporter = boundedText(serviceName, "Service", 60);
   const reports = normalizeOperationsReports(value, `${reporter} health`);
   if (!reports.length) return "";
-  return `<div class="operations-reports" aria-label="Messages reported by ${escapeOperationsHtml(reporter)}">
-    <span class="operations-reports__heading">Reported by ${escapeOperationsHtml(reporter)}</span>
+  return `<div class="operations-reports${compact ? " is-compact" : ""}" aria-label="Messages reported by ${escapeOperationsHtml(reporter)}">
+    <span class="operations-reports__heading${compact ? " sr-only" : ""}">Reported by ${escapeOperationsHtml(reporter)}</span>
     <ul>${reports.map((report) => `<li class="operations-report is-${report.severity}">
       <i aria-hidden="true"></i>
       <div><p>${escapeOperationsHtml(report.message)}</p><small>${escapeOperationsHtml(report.source)} · ${escapeOperationsHtml(report.severity)}</small></div>
@@ -1297,24 +1303,25 @@ export function renderOperationsReports(value, serviceName = "Service") {
 
 function renderIncident(incident) {
   const meta = healthMeta(incident.state);
-  const evidence = incidentEvidence(incident);
+  // The Overview card keeps what you act on: what broke, what the service
+  // said, and when. Codes and generic next steps live on the Incidents page.
+  const seen = incident.occurrenceCount > 1 ? `<span class="operations-incident__count">Seen ${incident.occurrenceCount} times</span>` : "";
   return `
     <article class="operations-incident is-${incident.state}">
       <span class="operations-incident__icon is-${meta.tone}">${svgIcon(meta.icon)}</span>
       <div class="operations-incident__body">
         <div class="operations-incident__heading">
           <div>
-            <span class="operations-kicker">${escapeOperationsHtml(incident.serviceName)} · ${escapeOperationsHtml(incident.capability)}</span>
+            <span class="operations-kicker">${escapeOperationsHtml(incident.serviceName)}</span>
             <h3>${escapeOperationsHtml(incident.summary)}</h3>
           </div>
           ${statusBadge(incident.state)}
         </div>
-        ${evidence.length ? `<ul class="operations-evidence" aria-label="Incident evidence">${evidence.map((entry) => `<li>${escapeOperationsHtml(entry)}</li>`).join("")}</ul>` : ""}
-        ${renderOperationsReports(incident.reports, incident.serviceName)}
-        <p class="operations-next-step"><strong>Next step</strong><span>${escapeOperationsHtml(incidentNextStep(incident))}</span></p>
+        ${renderOperationsReports(incident.reports, incident.serviceName, { compact: true })}
         <footer>
-          <span>First seen ${timestampMarkup(incident.firstSeen, "recently")}</span>
-          <span>Latest failure ${timestampMarkup(incident.lastSeen, "not recorded")}</span>
+          <span>Since ${timestampMarkup(incident.firstSeen, "recently")}</span>
+          <span>Last ${timestampMarkup(incident.lastSeen, "not recorded")}</span>
+          ${seen}
           <a class="operations-text-link" href="#/logs">View logs ${svgIcon("chevron")}</a>
         </footer>
       </div>
@@ -1441,7 +1448,7 @@ export function renderOperationsOverview(value = {}, configuredInfrastructureTar
 
       <section class="operations-panel operations-incidents" aria-labelledby="operations-incidents-title">
         <header class="operations-section-heading">
-          <div><span class="operations-kicker">Prioritized by impact</span><h2 id="operations-incidents-title">Needs attention</h2><p>Repeated failures are grouped into one incident with useful evidence.</p></div>
+          <div><span class="operations-kicker">Prioritized by impact</span><h2 id="operations-incidents-title">Needs attention</h2></div>
           <span class="operations-count" aria-label="${snapshot.incidents.length} active incidents">${snapshot.incidents.length}</span>
         </header>
         ${snapshot.incidents.length ? `<div class="operations-incidents__list">${snapshot.incidents.map(renderIncident).join("")}</div>` : `<div class="operations-empty is-success"><span>${svgIcon("check")}</span><strong>No active incidents</strong><p>All currently monitored capabilities are operating normally.</p></div>`}
@@ -1542,7 +1549,7 @@ function renderInfrastructureTarget(target) {
   const facts = [nodeCopy, guestCopy];
   if (target.version) facts.push(`PVE ${target.version}`);
   if (target.latencyMs !== null) facts.push(`${target.latencyMs} ms`);
-  const kind = target.environmentKind === "cluster" ? "Multi-node cluster" : target.environmentKind === "standalone" ? "Standalone server" : "Discovery pending";
+  const kind = target.environmentKind === "cluster" ? (target.metrics.nodeTotal === 1 ? "Single-node cluster" : "Multi-node cluster") : target.environmentKind === "standalone" ? "Standalone server" : "Discovery pending";
   const endpointCount = target.endpoints.length || 1;
   facts.push(`${endpointCount} API endpoint${endpointCount === 1 ? "" : "s"}`);
   const cpuCores = target.nodes.map((node) => node.cpuCores).filter((value) => value !== null);
@@ -1693,7 +1700,6 @@ function renderInfrastructureOverviewWorkloads(workloads) {
       id: "infrastructure-workloads-title",
       kicker: "Virtual layer",
       title: "Current workloads",
-      description: "Current Proxmox VM and container state.",
       href: "#/workloads",
       actionLabel: "Open all workloads"
     })}
@@ -1709,7 +1715,6 @@ function renderInfrastructureOverviewIncidents(incidents, recoveries) {
       id: "infrastructure-overview-incidents-title",
       kicker: "Operational history",
       title: "Recent incidents",
-      description: "Active infrastructure failures and recent recoveries.",
       href: "#/incidents",
       actionLabel: "Open all incidents"
     })}
@@ -1793,17 +1798,10 @@ export function renderInfrastructureOverview(value = {}, configuredTargets = [],
   const storageTone = snapshot.metrics.storagePercent !== null && snapshot.metrics.storagePercent >= 90 ? "danger"
     : snapshot.metrics.storagePercent !== null && snapshot.metrics.storagePercent >= 80 ? "warning"
       : "neutral";
-  const guestDetail = snapshot.metrics.guestTotal === null
-    ? "VM and container inventory"
-    : `${snapshot.metrics.virtualMachineTotal ?? 0} VM · ${snapshot.metrics.containerTotal ?? 0} LXC · ${snapshot.metrics.guestsStopped ?? 0} stopped`;
-  const storageDetail = snapshot.metrics.storageWarnings
+  // Tiles show a label and a value; a subtitle appears only to name a problem.
+  const storageWarning = snapshot.metrics.storageWarnings
     ? `${snapshot.metrics.storageWarnings} unavailable storage entr${snapshot.metrics.storageWarnings === 1 ? "y" : "ies"}`
-    : snapshot.metrics.storageUsedBytes !== null && snapshot.metrics.storageTotalBytes !== null
-      ? `${bytesMetric(snapshot.metrics.storageUsedBytes)} of ${bytesMetric(snapshot.metrics.storageTotalBytes)}`
-      : "Across active storage";
-  const backupDetail = snapshot.metrics.lastBackupSuccessAgeSeconds === null
-    ? "No successful-backup age reported"
-    : `Last success ${durationMetric(snapshot.metrics.lastBackupSuccessAgeSeconds)} ago`;
+    : "";
   const normalizedOperations = normalizeOperationsSnapshot(value, configuredTargets);
   const configuredOnly = options?.configuredOnly === true;
   const visibleInfrastructureServiceIds = new Set([
@@ -1842,18 +1840,17 @@ export function renderInfrastructureOverview(value = {}, configuredTargets = [],
           id: "infrastructure-signals-title",
           kicker: "Read-only telemetry",
           title: "Infrastructure signals",
-          description: "Current node, guest, storage, task, and backup evidence from Proxmox.",
           href: "#/proxmox",
           actionLabel: "Open Proxmox"
         })}
         <dl class="infrastructure-signals__grid">
-          <div class="infrastructure-signal-row is-neutral"><dt><span class="infrastructure-signal-row__mark">${svgIcon("server")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Nodes online</span><small>Across discovered environments</small></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="nodes">${escapeOperationsHtml(nodes)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="nodes" aria-label="Open Proxmox nodes">${svgIcon("chevron")}</button></dd></div>
-          <div class="infrastructure-signal-row is-neutral"><dt><span class="infrastructure-signal-row__mark">${svgIcon("server")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Guests running</span><small data-infrastructure-detail="guests">${escapeOperationsHtml(guestDetail)}</small></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="guests-running-signal">${infrastructureMetric(snapshot.metrics.guestsRunning)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="guests" aria-label="Open workloads">${svgIcon("chevron")}</button></dd></div>
-          <div class="infrastructure-signal-row is-neutral"><dt><span class="infrastructure-signal-row__mark">${svgIcon("refresh")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Average node CPU</span><small>Weighted across reporting nodes</small></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="node-cpu">${storageMetric(snapshot.metrics.nodeCpuPercent)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="cpu" aria-label="Open Proxmox nodes">${svgIcon("chevron")}</button></dd></div>
-          <div class="infrastructure-signal-row is-neutral"><dt><span class="infrastructure-signal-row__mark">${svgIcon("server")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Node memory</span><small data-infrastructure-detail="node-memory">${snapshot.metrics.nodeMemoryUsedBytes === null ? "Aggregate use" : `${bytesMetric(snapshot.metrics.nodeMemoryUsedBytes)} used`}</small></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="node-memory">${ratioMetric(snapshot.metrics.nodeMemoryUsedBytes, snapshot.metrics.nodeMemoryTotalBytes)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="memory" aria-label="Open Proxmox nodes">${svgIcon("chevron")}</button></dd></div>
-          <div class="infrastructure-signal-row is-${storageTone}"><dt><span class="infrastructure-signal-row__mark">${svgIcon("server")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Aggregate storage use</span><small data-infrastructure-detail="storage">${escapeOperationsHtml(storageDetail)}</small></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="storage">${storageMetric(snapshot.metrics.storagePercent)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="storage" aria-label="Open Proxmox storage">${svgIcon("chevron")}</button></dd></div>
-          <div class="infrastructure-signal-row ${snapshot.metrics.failedTasks ? "is-danger" : "is-neutral"}"><dt><span class="infrastructure-signal-row__mark">${svgIcon(snapshot.metrics.failedTasks ? "x" : "check")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Failed tasks</span><small>Current bounded window</small></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="failed-tasks">${infrastructureMetric(snapshot.metrics.failedTasks)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="tasks" aria-label="Open recent Proxmox activity">${svgIcon("chevron")}</button></dd></div>
-          <div class="infrastructure-signal-row ${snapshot.metrics.backupIssues ? "is-warning" : "is-neutral"}"><dt><span class="infrastructure-signal-row__mark">${svgIcon(snapshot.metrics.backupIssues ? "more" : "check")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Backup issues</span><small data-infrastructure-detail="backups">${escapeOperationsHtml(backupDetail)}</small></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="backup-issues">${infrastructureMetric(snapshot.metrics.backupIssues)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="backups" aria-label="Open recent Proxmox activity">${svgIcon("chevron")}</button></dd></div>
+          <div class="infrastructure-signal-row is-neutral"><dt><span class="infrastructure-signal-row__mark">${svgIcon("server")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Nodes online</span></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="nodes">${escapeOperationsHtml(nodes)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="nodes" aria-label="Open Proxmox nodes">${svgIcon("chevron")}</button></dd></div>
+          <div class="infrastructure-signal-row is-neutral"><dt><span class="infrastructure-signal-row__mark">${svgIcon("server")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Guests running</span></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="guests-running-signal">${infrastructureMetric(snapshot.metrics.guestsRunning)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="guests" aria-label="Open workloads">${svgIcon("chevron")}</button></dd></div>
+          <div class="infrastructure-signal-row is-neutral"><dt><span class="infrastructure-signal-row__mark">${svgIcon("refresh")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Average node CPU</span></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="node-cpu">${storageMetric(snapshot.metrics.nodeCpuPercent)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="cpu" aria-label="Open Proxmox nodes">${svgIcon("chevron")}</button></dd></div>
+          <div class="infrastructure-signal-row is-neutral"><dt><span class="infrastructure-signal-row__mark">${svgIcon("server")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Node memory</span></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="node-memory">${ratioMetric(snapshot.metrics.nodeMemoryUsedBytes, snapshot.metrics.nodeMemoryTotalBytes)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="memory" aria-label="Open Proxmox nodes">${svgIcon("chevron")}</button></dd></div>
+          <div class="infrastructure-signal-row is-${storageWarning && storageTone === "neutral" ? "warning" : storageTone}"><dt><span class="infrastructure-signal-row__mark">${svgIcon("server")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Aggregate storage use</span>${storageWarning ? `<small data-infrastructure-detail="storage">${escapeOperationsHtml(storageWarning)}</small>` : ""}</span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="storage">${storageMetric(snapshot.metrics.storagePercent)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="storage" aria-label="Open Proxmox storage">${svgIcon("chevron")}</button></dd></div>
+          <div class="infrastructure-signal-row ${snapshot.metrics.failedTasks ? "is-danger" : "is-neutral"}"><dt><span class="infrastructure-signal-row__mark">${svgIcon(snapshot.metrics.failedTasks ? "x" : "check")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Failed tasks</span></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="failed-tasks">${infrastructureMetric(snapshot.metrics.failedTasks)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="tasks" aria-label="Open recent Proxmox activity">${svgIcon("chevron")}</button></dd></div>
+          <div class="infrastructure-signal-row ${snapshot.metrics.backupIssues ? "is-warning" : "is-neutral"}"><dt><span class="infrastructure-signal-row__mark">${svgIcon(snapshot.metrics.backupIssues ? "more" : "check")}</span><span class="infrastructure-signal-row__copy"><span class="infrastructure-signal-row__label">Backup issues</span></span></dt><dd><strong class="infrastructure-signal-row__value" data-infrastructure-metric="backup-issues">${infrastructureMetric(snapshot.metrics.backupIssues)}</strong><button class="infrastructure-signal-row__link" type="button" data-action="open-infrastructure-signal" data-infrastructure-signal="backups" aria-label="Open recent Proxmox activity">${svgIcon("chevron")}</button></dd></div>
         </dl>
       </section>` : ""}
 
@@ -1862,7 +1859,6 @@ export function renderInfrastructureOverview(value = {}, configuredTargets = [],
           id: "infrastructure-targets-title",
           kicker: "Virtualization topology",
           title: "Proxmox environments",
-          description: "Standalone servers and clusters with their current aggregate node and workload state.",
           href: "#/proxmox",
           actionLabel: "Open Proxmox"
         })}
@@ -1874,7 +1870,6 @@ export function renderInfrastructureOverview(value = {}, configuredTargets = [],
           id: "portainer-connections-title",
           kicker: "Container inventory",
           title: "Portainer servers",
-          description: "Configured servers and the inventory permitted by their protected access token.",
           href: "#/portainer",
           actionLabel: "Open Portainer"
         })}
