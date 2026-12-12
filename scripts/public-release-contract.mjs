@@ -46,7 +46,7 @@ function jpegDimensions(contents) {
 }
 
 const packageJson = JSON.parse(read("package.json"));
-assert.equal(packageJson.version, "1.24.1", "the public release must use the selected SemVer");
+assert.equal(packageJson.version, "1.24.2", "the public release must use the selected SemVer");
 assert.equal(packageJson.license, "AGPL-3.0-only", "package metadata must declare the source license");
 assert.equal(packageJson.private, true, "the package must remain protected from accidental npm publication");
 assert.equal(packageJson.repository?.url, "https://github.com/nunesg130-boop/helmsman.git");
