@@ -248,7 +248,8 @@ async function assertNoPageErrors(page, errors, viewport, label) {
         const assessmentAction = assessmentHeading?.querySelector(".infrastructure-overview-heading__action");
         const signalCopy = [...bento.querySelectorAll(".infrastructure-signal-row")].map((element) => ({
           label: rectFor(element.querySelector(".infrastructure-signal-row__label")),
-          detail: rectFor(element.querySelector(".infrastructure-signal-row__copy small")),
+          // Tiles carry a subtitle only to name a problem (unavailable storage).
+          detail: element.querySelector(".infrastructure-signal-row__copy small") ? rectFor(element.querySelector(".infrastructure-signal-row__copy small")) : null,
           copy: rectFor(element.querySelector(".infrastructure-signal-row__copy")),
           value: rectFor(element.querySelector(".infrastructure-signal-row__value"))
         }));
@@ -281,7 +282,7 @@ async function assertNoPageErrors(page, errors, viewport, label) {
         assert.ok(surface.scrollWidth <= surface.clientWidth + 1, `${viewport.width}px ${surface.classes} must not clip horizontal content`);
       }
       for (const signal of geometry.signalCopy) {
-        assert.ok(signal.label.bottom <= signal.detail.top + 1, `${viewport.width}px signal labels and helper text must not overlap`);
+        if (signal.detail) assert.ok(signal.label.bottom <= signal.detail.top + 1, `${viewport.width}px signal labels and helper text must not overlap`);
         assert.ok(signal.copy.right <= signal.value.left + 1, `${viewport.width}px signal copy and values must remain in separate columns`);
       }
 
