@@ -959,3 +959,30 @@ test("an externally cancelled probe is stale and never calls the transport", asy
   assert.equal(result.state, "stale");
   assert.ok(result.checks.every(({ state, code }) => state === "stale" && code === "CHECK_CANCELLED"));
 });
+
+test("an Arr update notice is reported apart and never lowers health", async () => {
+  for (const service of ["radarr", "sonarr", "prowlarr"]) {
+    const fixtures = baseFixtures();
+    fixtures[service].health = [{ type: "warning", source: "UpdateCheck", message: "New update is available: v3.1.0.5799" }];
+    const result = await probeService(service, fixtureTransport(fixtures), { checkedAt: CHECKED_AT });
+    const health = result.checks.find(({ id }) => id === "health");
+    assert.equal(health.state, "healthy", service);
+    assert.equal(health.code ?? null, null, service);
+    assert.equal(health.metrics.healthWarnings, 0, service);
+    assert.equal(health.metrics.updatesAvailable, 1, service);
+    assert.deepEqual(health.reports, [{ severity: "update", source: "UpdateCheck", message: "New update is available: v3.1.0.5799" }], service);
+  }
+
+  // A real warning beside the update still counts; the update stays apart.
+  const fixtures = baseFixtures();
+  fixtures.prowlarr.health = [
+    { type: "warning", source: "Renamed", message: "New update is available: v3.2.0" },
+    { type: "warning", source: "IndexerStatusCheck", message: "Indexers unavailable due to failures: Example" }
+  ];
+  const result = await probeService("prowlarr", fixtureTransport(fixtures), { checkedAt: CHECKED_AT });
+  const health = result.checks.find(({ id }) => id === "health");
+  assert.equal(health.state, "limited");
+  assert.equal(health.metrics.healthWarnings, 1);
+  assert.equal(health.metrics.updatesAvailable, 1);
+  assert.deepEqual(health.reports.map(({ severity }) => severity), ["update", "warning"]);
+});
