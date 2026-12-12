@@ -586,3 +586,145 @@ details.agent-advanced > summary {
   margin-top: 0;
   place-items: center;
 }
+
+/* Updates are listed apart from health problems: a quiet blue dot and a
+ * small note on the service row, never a warning colour. */
+.operations-report.is-update > i {
+  background: #7fa8ff;
+  box-shadow: 0 0 0 4px rgba(127, 168, 255, 0.1);
+}
+
+.operations-reports ul + .operations-reports__heading {
+  margin-top: 6px;
+}
+
+.operations-service__update {
+  display: block;
+  margin-top: 3px;
+  color: #8fb2ff;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* Portainer: each environment folds open on its own inside its server. */
+.portainer-environment-folds {
+  display: grid;
+  gap: 8px;
+}
+
+.portainer-environment-fold {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.012);
+}
+
+.portainer-environment-fold__summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, auto) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.portainer-environment-fold__summary::-webkit-details-marker {
+  display: none;
+}
+
+.portainer-environment-fold__summary:hover {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.portainer-environment-fold__summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.portainer-environment-fold__name {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.portainer-environment-fold__name strong {
+  overflow: hidden;
+  color: #ececef;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portainer-environment-fold__name small,
+.portainer-environment-fold__facts {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portainer-environment-fold__facts {
+  min-width: 0;
+  text-align: right;
+}
+
+.portainer-environment-fold__facts b {
+  color: #f2c46d;
+  font-weight: 600;
+}
+
+.portainer-environment-fold__chevron {
+  display: grid;
+  color: var(--muted);
+  transition: transform 200ms ease;
+}
+
+.portainer-environment-fold__chevron svg {
+  width: 13px;
+  height: 13px;
+  transform: rotate(90deg);
+}
+
+.portainer-environment-fold[open] .portainer-environment-fold__chevron {
+  transform: rotate(180deg);
+}
+
+.portainer-environment-fold__body {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.portainer-environment-fold__subhead {
+  margin: 4px 0 0;
+  color: #b4b5bc;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+@media (max-width: 680px) {
+  .portainer-environment-fold__summary {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .portainer-environment-fold__facts {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    text-align: left;
+    white-space: normal;
+  }
+
+  .portainer-environment-fold__summary .portainer-status {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portainer-environment-fold__chevron {
+    transition: none;
+  }
+}
