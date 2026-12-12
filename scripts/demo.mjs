@@ -388,7 +388,8 @@ function indexerRecord(indexer) {
 
 function prowlarr(upstreamPath, method = "GET", body = Buffer.alloc(0)) {
   if (upstreamPath === "/api/v1/system/status") return { appName: "Prowlarr", version: "2.1.5.5216" };
-  if (upstreamPath === "/api/v1/health") return [];
+  // An update notice: shown under Updates, never as a health warning.
+  if (upstreamPath === "/api/v1/health") return [{ source: "UpdateCheck", type: "warning", message: "New update is available: 2.2.0.5300" }];
   if (upstreamPath === "/api/v1/indexerstatus") {
     return [...failingIndexers].map((id) => ({
       id,

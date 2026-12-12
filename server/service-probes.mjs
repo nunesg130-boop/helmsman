@@ -338,6 +338,15 @@ function nestedRecord(value, key) {
   return record(own(record(value), key));
 }
 
+// Radarr, Sonarr and Prowlarr name the check that finds a newer release
+// "UpdateCheck"; the message test catches builds that rename it.
+function isUpdateReport(entry) {
+  const source = typeof own(entry, "source") === "string" ? own(entry, "source").trim() : "";
+  if (/^UpdateCheck$/iu.test(source)) return true;
+  const message = typeof own(entry, "message") === "string" ? own(entry, "message") : "";
+  return /^(?:a\s+)?new update is available\b/iu.test(message.trim());
+}
+
 function healthMetrics(body, service) {
   let entries = collection(body, ["records", "items", "health"]);
   if (entries === null) {
@@ -373,12 +382,23 @@ function healthMetrics(body, service) {
   let notices = 0;
   let warnings = 0;
   let errors = 0;
+  let updates = 0;
   const reports = [];
   const reportsSupported = ["radarr", "sonarr", "prowlarr"].includes(service);
   for (const entry of entries) {
     const source = record(entry) || {};
     const type = lowercaseToken(own(source, "type") ?? own(source, "level") ?? own(source, "severity"));
     if (type === "ok") continue;
+    // "A new version is available" is not a health problem. It is reported
+    // apart, never lowers health, and update risk is the Security tab's job.
+    if (isUpdateReport(source)) {
+      updates += 1;
+      if (reportsSupported && reports.length < MAX_REPORTS_PER_CHECK) {
+        const report = healthReport(source, "update", service);
+        if (report) reports.push(report);
+      }
+      continue;
+    }
     let reportSeverity = null;
     if (type === "notice") {
       notices += 1;
@@ -402,7 +422,7 @@ function healthMetrics(body, service) {
     }
   }
   return {
-    metrics: { healthNotices: notices, healthWarnings: warnings, healthErrors: errors },
+    metrics: { healthNotices: notices, healthWarnings: warnings, healthErrors: errors, ...(updates ? { updatesAvailable: updates } : {}) },
     state: errors ? "degraded" : warnings ? "limited" : "healthy",
     code: errors ? "HEALTH_ERROR" : warnings ? "HEALTH_WARNING" : null,
     reports

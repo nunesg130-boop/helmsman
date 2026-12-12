@@ -958,6 +958,7 @@ function normalizedTestChecks(result) {
         healthNotices: safeMetric(check, "healthNotices"),
         healthWarnings: safeMetric(check, "healthWarnings"),
         healthErrors: safeMetric(check, "healthErrors"),
+        updatesAvailable: safeMetric(check, "updatesAvailable"),
         queueFailed: safeMetric(check, "queueFailed"),
         queueStalled: safeMetric(check, "queueStalled"),
         importsBlocked: safeMetric(check, "importsBlocked"),
@@ -2212,7 +2213,7 @@ function currentWarningReports() {
     const name = safeSessionText(group.name, "Service", 80);
     for (const check of Array.isArray(group.checks) ? group.checks : []) {
       for (const report of normalizeOperationsReports(check?.reports, `${name} health`)) {
-        if (report.severity === "notice" || !report.id || seen.has(report.id)) continue;
+        if (report.severity === "notice" || report.severity === "update" || !report.id || seen.has(report.id)) continue;
         seen.add(report.id);
         warnings.push({ ...report, name });
       }
@@ -7698,12 +7699,50 @@ function renderPortainerContainer(container) {
   </article>`;
 }
 
-function renderPortainerContainerGroups(containers, offset = 0) {
-  const groups = groupedPortainerContainers(containers);
-  if (!groups.length) return `<div class="empty-state"><strong>No matching containers</strong><span>Adjust the filters or wait for the next Portainer inventory cycle.</span></div>`;
-  return `<div class="portainer-container-groups">${groups.map((group, index) => {
-    const titleId = `portainer-container-group-${offset + index}`;
-    return `<section class="portainer-container-group" aria-labelledby="${titleId}"><header class="portainer-container-group__header"><span class="portainer-environment-mark">${icon("server")}</span><div><span>Portainer environment</span><h4 id="${titleId}">${escapeHtml(group.serverName)} · ${escapeHtml(group.environmentName)}</h4></div><span class="count-pill">${group.containers.length} container${group.containers.length === 1 ? "" : "s"}</span></header><div class="portainer-container-list">${group.containers.map(renderPortainerContainer).join("")}</div></section>`;
+function renderPortainerStackCard(stack) {
+  const tone = stack.state === "active" ? "healthy" : "stale";
+  return `<article class="portainer-stack-card"><header><span class="portainer-environment-mark">${icon("library")}</span><span><small>Stack ${escapeHtml(String(stack.id))}</small><strong>${escapeHtml(stack.name)}</strong></span><span class="portainer-status is-${tone}"><i class="health-dot is-${tone}"></i>${escapeHtml(stack.state)}</span></header><footer><span>Updated</span><time>${escapeHtml(formatTime(stack.updatedAt || stack.createdAt, "Timestamp unavailable"))}</time></footer></article>`;
+}
+
+// Each environment of a Portainer server folds open on its own, holding that
+// environment's containers and stacks. Containers whose environment is not
+// in the permitted list still get a fold, so nothing drops out of view.
+function renderPortainerEnvironmentFolds(service, environments, containers, stacks, filtering, offset = 0) {
+  const folds = environments.map((environment) => ({
+    key: environment.key,
+    name: environment.name,
+    environment
+  }));
+  for (const group of groupedPortainerContainers(containers)) {
+    if (!folds.some((fold) => fold.key === group.key)) folds.push({ key: group.key, name: group.environmentName, environment: null });
+  }
+  if (!folds.length) return `<div class="empty-state"><strong>No permitted environments yet</strong><span>Verify that this Portainer user can access at least one environment.</span></div>`;
+  return `<div class="portainer-environment-folds">${folds.map((fold, index) => {
+    const own = containers.filter((container) => `${container.serverId}:${container.environmentId}` === fold.key);
+    const ownStacks = stacks.filter((stack) => `${stack.serverId}:${stack.environmentId}` === fold.key);
+    const all = service.inventory.containers.filter((container) => `${container.serverId}:${container.environmentId}` === fold.key);
+    const running = all.filter(({ state: containerState }) => containerState === "running").length;
+    const unhealthy = all.filter(({ health }) => health === "unhealthy").length;
+    const environment = fold.environment;
+    const tone = environment ? portainerEnvironmentTone(environment.state) : "stale";
+    const details = environment
+      ? [environment.platform, environment.edge ? "Edge" : "Direct", environment.agentVersion ? `agent ${environment.agentVersion}` : ""].filter(Boolean).join(" · ")
+      : "Not in the permitted environment list";
+    const open = filtering ? own.length > 0 : portainerEnvironmentOpen(fold.key, folds.length);
+    const titleId = `portainer-environment-${offset + index}`;
+    return `<details class="portainer-environment-fold" data-portainer-environment="${escapeHtml(fold.key)}" ${open ? "open" : ""}>
+      <summary class="portainer-environment-fold__summary">
+        <span class="portainer-environment-mark">${icon("server")}</span>
+        <span class="portainer-environment-fold__name"><strong id="${titleId}">${escapeHtml(fold.name)}</strong><small>${escapeHtml(details)}</small></span>
+        <span class="portainer-environment-fold__facts">${running}/${all.length} running${unhealthy ? ` · <b>${unhealthy} need${unhealthy === 1 ? "s" : ""} attention</b>` : ""}${ownStacks.length ? ` · ${ownStacks.length} stack${ownStacks.length === 1 ? "" : "s"}` : ""}${filtering ? ` · ${own.length} match${own.length === 1 ? "" : "es"}` : ""}</span>
+        <span class="portainer-status is-${tone}"><i class="health-dot is-${tone}"></i>${escapeHtml(environment ? environment.state : "unknown")}</span>
+        <span class="portainer-environment-fold__chevron">${icon("chevron")}</span>
+      </summary>
+      <div class="portainer-environment-fold__body" role="group" aria-labelledby="${titleId}">
+        ${own.length ? `<div class="portainer-container-list">${own.map(renderPortainerContainer).join("")}</div>` : `<div class="empty-state"><strong>No matching containers</strong><span>Adjust the filters or wait for the next Portainer inventory cycle.</span></div>`}
+        ${ownStacks.length ? `<h5 class="portainer-environment-fold__subhead">Stacks</h5><div class="portainer-stack-grid">${ownStacks.map(renderPortainerStackCard).join("")}</div>` : ""}
+      </div>
+    </details>`;
   }).join("")}</div>`;
 }
 
@@ -7725,6 +7764,13 @@ function portainerInstanceOpen(id, count) {
   return typeof saved === "boolean" ? saved : count === 1;
 }
 
+// Environments start open when a server has only one, closed otherwise;
+// the owner's choice is remembered beside the server's.
+function portainerEnvironmentOpen(key, count) {
+  const saved = portainerOpenState()[`env:${key}`];
+  return typeof saved === "boolean" ? saved : count === 1;
+}
+
 function rememberPortainerInstance(id, open) {
   const saved = portainerOpenState();
   saved[id] = Boolean(open);
@@ -7736,11 +7782,15 @@ function rememberPortainerInstance(id, open) {
 }
 
 document.addEventListener("toggle", (event) => {
-  const instance = event.target?.closest?.(".portainer-instance");
-  if (!instance || instance !== event.target) return;
+  const target = event.target;
   const filters = state.infrastructure?.portainerFilters;
   const filtering = filters && (filters.search.trim() !== "" || filters.state !== "all" || filters.environment !== "all");
-  if (!filtering) rememberPortainerInstance(String(instance.dataset.portainerInstance || ""), instance.open);
+  if (filtering) return;
+  if (target?.classList?.contains("portainer-instance")) {
+    rememberPortainerInstance(String(target.dataset.portainerInstance || ""), target.open);
+  } else if (target?.classList?.contains("portainer-environment-fold")) {
+    rememberPortainerInstance(`env:${String(target.dataset.portainerEnvironment || "")}`, target.open);
+  }
 }, true);
 
 function renderPortainerPage() {
@@ -7750,11 +7800,6 @@ function renderPortainerPage() {
   const filters = state.infrastructure.portainerFilters;
   const selectedServices = filters.server === "all" ? services : services.filter(({ id }) => id === filters.server);
   const environments = selectedServices.flatMap((service) => service.inventory.environments);
-  const environmentContainerCounts = new Map();
-  totals.containers.forEach((container) => {
-    const key = `${container.serverId}:${container.environmentId}`;
-    environmentContainerCounts.set(key, (environmentContainerCounts.get(key) || 0) + 1);
-  });
   return `<section class="detail-page portainer-page" id="portainer-infrastructure">
     <header class="detail-hero portainer-hero"><div class="portainer-hero__identity"><span class="portainer-mark portainer-mark--hero">${serviceIconMarkup("portainer", "P")}</span><div><span class="section-kicker">Container infrastructure</span><h2>Portainer operations</h2><p>One secure Portainer connection inventories every permitted environment. Confirmed start, restart, and graceful stop controls use Portainer's existing API without exposing its token.</p></div></div><div class="portainer-hero__actions"><button class="button" type="button" data-action="refresh-live">${icon("refresh")} Check now</button>${services.length ? `<button class="button" type="button" data-action="open-portainer-service">${icon("plus")} Add server</button>` : `<button class="button button--primary" type="button" data-action="open-portainer-service">${icon("plus")} Connect Portainer</button>`}</div></header>
 
@@ -7789,8 +7834,8 @@ function renderPortainerPage() {
         const unhealthy = allContainers.filter(({ health }) => health === "unhealthy").length;
         const running = allContainers.filter(({ state: containerState }) => containerState === "running").length;
         const open = filtering ? ownContainers.length > 0 : portainerInstanceOpen(service.id, selectedServices.length);
-        const groups = renderPortainerContainerGroups(ownContainers, groupOffset);
-        groupOffset += groupedPortainerContainers(ownContainers).length;
+        const folds = renderPortainerEnvironmentFolds(service, ownEnvironments, ownContainers, ownStacks, filtering, groupOffset);
+        groupOffset += ownEnvironments.length + groupedPortainerContainers(ownContainers).length;
         return `<details class="portainer-instance" data-portainer-instance="${escapeHtml(service.id)}" ${open ? "open" : ""}>
           <summary class="portainer-instance__summary">
             <span class="portainer-mark">${serviceIconMarkup("portainer", "P")}</span>
@@ -7801,11 +7846,7 @@ function renderPortainerPage() {
           </summary>
           <div class="portainer-instance__body">
             ${renderPortainerConnection(service)}
-            <section class="portainer-instance__section"><h4>Environments <span class="count-pill">${ownEnvironments.length}</span></h4>
-              ${ownEnvironments.length ? `<div class="portainer-environment-grid">${ownEnvironments.map((environment) => `<article class="portainer-environment-card"><header><span class="portainer-environment-mark">${icon("server")}</span><span><small>${escapeHtml(environment.serverName)}</small><strong>${escapeHtml(environment.name)}</strong></span><span class="portainer-status is-${portainerEnvironmentTone(environment.state)}"><i class="health-dot is-${portainerEnvironmentTone(environment.state)}"></i>${escapeHtml(environment.state)}</span></header><dl class="portainer-summary-grid"><div><dt>Platform</dt><dd>${escapeHtml(environment.platform)}</dd></div><div><dt>Containers</dt><dd>${environmentContainerCounts.get(environment.key) || 0}</dd></div><div><dt>Agent</dt><dd>${escapeHtml(environment.agentVersion || "—")}</dd></div><div><dt>Connection</dt><dd>${environment.edge ? "Edge" : "Direct"}</dd></div></dl></article>`).join("")}</div>` : `<div class="empty-state"><strong>No permitted environments yet</strong><span>Verify that this Portainer user can access at least one environment.</span></div>`}
-            </section>
-            <section class="portainer-instance__section"><h4>Containers <span class="count-pill">${ownContainers.length}</span></h4>${groups}</section>
-            <section class="portainer-instance__section"><h4>Stacks <span class="count-pill">${ownStacks.length}</span></h4>${ownStacks.length ? `<div class="portainer-stack-grid">${ownStacks.map((stack) => `<article class="portainer-stack-card"><header><span class="portainer-environment-mark">${icon("library")}</span><span><small>${escapeHtml(stack.serverName)} · ${escapeHtml(stack.environmentName)}</small><strong>${escapeHtml(stack.name)}</strong></span><span class="portainer-status is-${stack.state === "active" ? "healthy" : "stale"}"><i class="health-dot is-${stack.state === "active" ? "healthy" : "stale"}"></i>${escapeHtml(stack.state)}</span></header><footer><span>Stack ${stack.id}</span><time>${escapeHtml(formatTime(stack.updatedAt || stack.createdAt, "Timestamp unavailable"))}</time></footer></article>`).join("")}</div>` : `<div class="empty-state"><strong>No visible stacks</strong><span>This Portainer user has not returned any stack records for this filter.</span></div>`}</section>
+            <section class="portainer-instance__section"><h4>Environments <span class="count-pill">${ownEnvironments.length}</span></h4>${folds}</section>
           </div>
         </details>`;
       }).join("");

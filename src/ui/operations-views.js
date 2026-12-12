@@ -182,9 +182,12 @@ const INCIDENT_METRICS = Object.freeze([
   "healthWarnings",
   "healthErrors",
   "healthNotices",
-  "indexersBlocked"
+  "indexersBlocked",
+  "updatesAvailable"
 ]);
-const REPORT_SEVERITIES = new Set(["notice", "warning", "error"]);
+// "update" marks a newer release being available. It is shown apart from
+// health problems and never counts as one.
+const REPORT_SEVERITIES = new Set(["notice", "warning", "error", "update"]);
 const REPORT_ID = /^[a-f0-9]{32}$/u;
 
 function own(value, key) {
@@ -1283,21 +1286,30 @@ export function incidentNextStep(incident) {
  * they have nothing to ignore.
  */
 export function renderReportIgnoreButton(report) {
-  if (!report?.id || !REPORT_ID.test(report.id) || report.severity === "notice") return "";
+  if (!report?.id || !REPORT_ID.test(report.id) || report.severity === "notice" || report.severity === "update") return "";
   return `<button class="operations-report__ignore" type="button" data-action="acknowledge-report" data-report-id="${escapeOperationsHtml(report.id)}" title="Stop this warning from affecting system health">Ignore</button>`;
 }
 
 export function renderOperationsReports(value, serviceName = "Service", { compact = false } = {}) {
   const reporter = boundedText(serviceName, "Service", 60);
-  const reports = normalizeOperationsReports(value, `${reporter} health`);
-  if (!reports.length) return "";
-  return `<div class="operations-reports${compact ? " is-compact" : ""}" aria-label="Messages reported by ${escapeOperationsHtml(reporter)}">
-    <span class="operations-reports__heading${compact ? " sr-only" : ""}">Reported by ${escapeOperationsHtml(reporter)}</span>
+  const all = normalizeOperationsReports(value, `${reporter} health`);
+  const reports = all.filter((report) => report.severity !== "update");
+  // The incident card is about health, so it leaves update notes out.
+  const updates = compact ? [] : all.filter((report) => report.severity === "update");
+  if (!reports.length && !updates.length) return "";
+  const problems = reports.length ? `<span class="operations-reports__heading${compact ? " sr-only" : ""}">Reported by ${escapeOperationsHtml(reporter)}</span>
     <ul>${reports.map((report) => `<li class="operations-report is-${report.severity}">
       <i aria-hidden="true"></i>
       <div><p>${escapeOperationsHtml(report.message)}</p><small>${escapeOperationsHtml(report.source)} · ${escapeOperationsHtml(report.severity)}</small></div>
       ${renderReportIgnoreButton(report)}
-    </li>`).join("")}</ul>
+    </li>`).join("")}</ul>` : "";
+  const updateList = updates.length ? `<span class="operations-reports__heading">Updates</span>
+    <ul>${updates.map((report) => `<li class="operations-report is-update">
+      <i aria-hidden="true"></i>
+      <div><p>${escapeOperationsHtml(report.message)}</p></div>
+    </li>`).join("")}</ul>` : "";
+  return `<div class="operations-reports${compact ? " is-compact" : ""}" aria-label="Messages reported by ${escapeOperationsHtml(reporter)}">
+    ${problems}${updateList}
   </div>`;
 }
 
@@ -1376,8 +1388,9 @@ function renderService(service) {
   if (service.latencyMs !== null) facts.push(`${service.latencyMs} ms`);
   if (service.version) facts.push(`v${service.version}`);
   if (!facts.length && service.lastCheckedAt) facts.push("Checked");
+  const updates = service.capabilities.reduce((total, capability) => total + (capability.metrics?.updatesAvailable || 0), 0);
   const health = `<span class="operations-service__states">${serviceHealthIndicator(service, "Connection health", connection)}${serviceHealthIndicator(service, "Service health", serviceMeta)}</span>`;
-  const content = `<span class="operations-service__mark">${serviceIconMarkup(service.id, service.name.slice(0, 1))}</span><span class="operations-service__copy"><span class="operations-kicker">${escapeOperationsHtml(service.role)}</span><strong>${escapeOperationsHtml(service.name)}</strong><small>${escapeOperationsHtml(serviceSummary(service))}</small>${facts.length ? `<em>${escapeOperationsHtml(facts.join(" · "))}</em>` : ""}</span>${health}${isKnown ? svgIcon("chevron") : ""}`;
+  const content = `<span class="operations-service__mark">${serviceIconMarkup(service.id, service.name.slice(0, 1))}</span><span class="operations-service__copy"><span class="operations-kicker">${escapeOperationsHtml(service.role)}</span><strong>${escapeOperationsHtml(service.name)}</strong><small>${escapeOperationsHtml(serviceSummary(service))}</small>${facts.length ? `<em>${escapeOperationsHtml(facts.join(" · "))}</em>` : ""}${updates ? `<span class="operations-service__update">Update available</span>` : ""}</span>${health}${isKnown ? svgIcon("chevron") : ""}`;
   const actionLabel = `Open ${service.name} connection details. Connection health: ${connection.label}. Service health: ${serviceMeta.label}.`;
   return isKnown
     ? `<li><button class="operations-service" type="button" data-action="open-service" data-service-id="${escapeOperationsHtml(service.id)}" aria-label="${escapeOperationsHtml(actionLabel)}">${content}</button></li>`

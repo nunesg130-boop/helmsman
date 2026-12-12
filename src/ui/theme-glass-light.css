@@ -2144,6 +2144,17 @@ html[data-theme="glass-light"] .media-overview-events .media-overview-event{back
 html[data-theme="glass-light"] .media-overview-events .media-overview-event:is(:hover, :focus-visible){background:rgba(30, 62, 46, 0.046)}
 html[data-theme="glass-light"] .operations-reports.is-compact,html[data-theme="glass-light"] .operations-incidents__list .operations-reports.is-compact{border:0;border-radius:0;background:none}
 html[data-theme="glass-light"] .operations-incidents__list .operations-incident footer .operations-incident__count{color:inherit}
+html[data-theme="glass-light"] .operations-report.is-update > i{background:#1a449e;box-shadow:0 0 0 4px rgba(28, 69, 156, 0.075)}
+html[data-theme="glass-light"] .operations-service__update{color:#11388d}
+html[data-theme="glass-light"] .portainer-environment-fold{border:1px solid var(--line);border-radius:14px;background:rgba(30, 62, 46, 0.014)}
+html[data-theme="glass-light"] .portainer-environment-fold__summary:hover{background:rgba(30, 62, 46, 0.023)}
+html[data-theme="glass-light"] .portainer-environment-fold__summary:focus-visible{outline:2px solid var(--accent)}
+html[data-theme="glass-light"] .portainer-environment-fold__name strong{color:#1a251f}
+html[data-theme="glass-light"] .portainer-environment-fold__name small,html[data-theme="glass-light"] .portainer-environment-fold__facts{color:var(--muted)}
+html[data-theme="glass-light"] .portainer-environment-fold__facts b{color:#64460c}
+html[data-theme="glass-light"] .portainer-environment-fold__chevron{color:var(--muted)}
+html[data-theme="glass-light"] .portainer-environment-fold__body{border-top:1px solid var(--line)}
+html[data-theme="glass-light"] .portainer-environment-fold__subhead{color:#3e5549}
 
 /* ---- hand-written: scripts/themes/glass-shared.css ---- */
 /* ======================================================================
