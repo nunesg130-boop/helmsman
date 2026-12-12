@@ -4903,11 +4903,11 @@ async function authenticatedRuntimeContract() {
   assessmentTime.textContent = "Sep 12, 9:09 PM";
   environment.main.registerSelector(".operations-overall__facts > div:nth-child(3) dd time", assessmentTime);
   const occurrenceEvidence = new FakeElement();
-  occurrenceEvidence.textContent = "Observed 7 times";
+  occurrenceEvidence.textContent = "Seen 7 times";
   const latestFailureTime = new FakeElement();
   latestFailureTime.textContent = "Sep 12, 9:09 PM";
   const incidentRow = new FakeElement();
-  incidentRow.registerSelector(".operations-evidence li", occurrenceEvidence);
+  incidentRow.registerSelector(".operations-incident__count", occurrenceEvidence);
   incidentRow.registerSelector("footer span:nth-child(2) time", latestFailureTime);
   environment.main.registerSelector(".operations-incidents__list .operations-incident", incidentRow);
   const jellyfinFacts = new FakeElement();
@@ -4946,7 +4946,7 @@ async function authenticatedRuntimeContract() {
   assert.equal(environment.main.markupWrites, writesBeforePoll, "volatile monitor data must not replace the main page markup");
   assert.equal(environment.main.innerHTML, markupBeforePoll);
   assert.equal(jellyfinFacts.textContent, "47 ms", "visible service latency must update in place");
-  assert.equal(occurrenceEvidence.textContent, "Observed 8 times", "visible incident observations must update in place");
+  assert.equal(occurrenceEvidence.textContent, "Seen 8 times", "visible incident observations must update in place");
   assert.notEqual(latestFailureTime.textContent, "Sep 12, 9:09 PM", "the visible latest-failure timestamp must update in place");
   assert.equal(latestFailureTime.attributes.get("datetime"), "2026-09-12T21:10:44.000Z");
   assert.notEqual(assessmentTime.textContent, "Sep 12, 9:09 PM", "the visible assessment timestamp must update in place");

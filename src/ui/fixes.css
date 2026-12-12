@@ -507,3 +507,82 @@ details.agent-advanced > summary {
 .setup-v5 .section-kicker {
   color: #92939b;
 }
+
+/* ======================================================================
+ * December 2026 tidy-up (phone review of the Overview pages)
+ * ====================================================================== */
+
+/* Settings: the top-right button is a cogwheel, styled like the bell beside
+ * it rather than as a green avatar. */
+.profile-button.topbar-settings-button {
+  border-color: var(--line);
+  background: rgba(255, 255, 255, 0.018);
+  color: inherit;
+  font-size: inherit;
+}
+
+.profile-button.topbar-settings-button:is(:hover, :focus-visible) {
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.055);
+}
+
+/* Search: the "/" shortcut is a quiet hint, and only where there is a
+ * keyboard to press it. */
+.helmsman-search__field kbd {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-color: var(--line);
+  background: transparent;
+  color: #76777f;
+  font: 500 10px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .helmsman-search__field kbd {
+    display: none;
+  }
+}
+
+/* Requests & warnings: rows sit on the card; only hover marks a row. */
+.media-overview-events .media-overview-event {
+  background: transparent;
+}
+
+.media-overview-events .media-overview-event:is(:hover, :focus-visible) {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+/* Needs attention: the service's own message reads as part of the card,
+ * not as a second box inside it. */
+.operations-reports.is-compact,
+.operations-incidents__list .operations-reports.is-compact {
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.operations-reports.is-compact .operations-report small {
+  display: none;
+}
+
+.operations-incidents__list .operations-incident footer .operations-incident__count {
+  color: inherit;
+}
+
+/* Infrastructure Overview: the summary line under each environment card
+ * repeated the metrics shown right above it. */
+.infrastructure-overview-card .infrastructure-target__facts {
+  display: none;
+}
+
+/* Recent recoveries: `.operations-recoveries__list span` (display: block)
+ * outranked the icon box's grid, so the check sat in its top-left corner. */
+.operations-recoveries__list .operations-recovery__icon {
+  display: grid;
+  overflow: visible;
+  margin-top: 0;
+  place-items: center;
+}

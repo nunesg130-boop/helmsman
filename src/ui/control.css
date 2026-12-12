@@ -1056,7 +1056,14 @@ label > small {
 .proxmox-storage-list .storage-usage {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  justify-self: end;
   gap: 9px;
+  min-width: 7ch;
+  padding: 0;
+  background: none;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .proxmox-storage-list progress {

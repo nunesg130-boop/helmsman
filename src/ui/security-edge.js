@@ -55,9 +55,9 @@ export function edgeRowWord(part, value) {
   return { word: "Can't see", tone: "warning" };
 }
 
-function row(label, word, details = []) {
+function row(label, word, details = [], aside = "") {
   const lines = details.filter(Boolean).map((line) => `<span>${line}</span>`).join("");
-  return `<li class="sec-row sec-edge__row"><div><strong>${escapeHtml(label)}</strong>${lines}</div><div class="sec-item__chips">${word ? chip(word.word, word.tone) : ""}</div></li>`;
+  return `<li class="sec-row sec-edge__row"><div><strong>${escapeHtml(label)}</strong>${lines}</div><div class="sec-item__chips">${word ? chip(word.word, word.tone) : aside}</div></li>`;
 }
 
 function crowdsecRow(crowdsec, now) {
@@ -114,7 +114,8 @@ function blocksRow(edge, alertsOk) {
   else text = blocks.length ? `${blocks.length} requested` : "None requested";
   const link = `<button class="sec-edge__link" type="button" data-security-action="go-incidents">${escapeHtml(text)} ›</button>`;
   const caveat = alertsOk ? "" : `<span class="sec-edge__warn">${escapeHtml("may be out of date: the alert reader isn't reporting")}</span>`;
-  return row("Active blocks", null, [link, caveat]);
+  // The count sits where the other rows keep their status word.
+  return row("Active blocks", null, [caveat], link);
 }
 
 /** The Overview's Edge protection card; "" while loading or with no engine connected. */
