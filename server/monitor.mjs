@@ -36,7 +36,7 @@ const HEALTH_STATES = Object.freeze([
   "stale"
 ]);
 const CONNECTION_STATES = new Set(["connected", "auth_required", "unverified", "down"]);
-const REPORT_SEVERITIES = new Set(["notice", "warning", "error"]);
+const REPORT_SEVERITIES = new Set(["notice", "warning", "error", "update"]);
 const STATE_PRIORITY = Object.freeze({
   healthy: 0,
   limited: 1,
@@ -205,6 +205,7 @@ const SAFE_METRICS = new Set([
   "totalRequests",
   "torrentsTotal",
   "taskRecordsObserved",
+  "updatesAvailable",
   "uploadSpeedBytes",
   "uploadSpeedBps",
   "virtualMachineTotal",
@@ -478,7 +479,7 @@ function annotateReports(serviceId, checks, acknowledgements) {
     if (active.length) next.reports = active;
     else delete next.reports;
     if (acknowledged.length) next.acknowledgedReports = acknowledged;
-    const remainingProblems = active.some((report) => report.severity !== "notice");
+    const remainingProblems = active.some((report) => report.severity !== "notice" && report.severity !== "update");
     if (!check.ok && acknowledged.length && !remainingProblems && check.reports.length < MAX_REPORTS_PER_CHECK) {
       Object.assign(next, { ok: true, state: "healthy", code: null, httpStatus: null, acknowledged: true });
       acknowledgedCheck = true;

@@ -4328,10 +4328,10 @@ async function portainerInfrastructureContract() {
   assert.match(markup, /Portainer 2\.45\.0/u);
   assert.match(markup, /Connected · Degraded/u, "a container-environment 403 must not erase verified Portainer identity");
   assert.match(markup, /Authenticated user lacks permission for this capability or environment · FORBIDDEN · HTTP 403/u, "a Portainer environment 403 must be identified as an authorization failure");
-  assert.match(markup, /class="portainer-environment-card"/u);
+  assert.match(markup, /<details class="portainer-environment-fold" data-portainer-environment="[^"]+"/u, "each Portainer environment must fold open on its own");
   assert.match(markup, /class="portainer-container-row is-down"/u);
-  assert.match(markup, /class="portainer-container-group"[^>]+aria-labelledby="portainer-container-group-0"/u, "containers must be grouped by Portainer environment");
-  assert.match(markup, /id="portainer-container-group-0">Container Control · Docker host &lt;img/u, "a group heading must distinguish identical environment names across Portainer servers");
+  assert.match(markup, /class="portainer-environment-fold__body" role="group" aria-labelledby="portainer-environment-0"/u, "containers must sit inside their environment's fold");
+  assert.match(markup, /id="portainer-environment-0">Docker host &lt;img/u, "an environment fold must name its environment, escaped");
   assert.match(markup, /class="portainer-container-identity"/u);
   assert.match(markup, /class="portainer-container-placement"[\s\S]*?>Stack</u);
   assert.match(markup, /class="portainer-container-runtime"[\s\S]*?>Runtime</u);

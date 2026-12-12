@@ -1903,6 +1903,15 @@ html[data-theme="glass-dark"] .media-overview-events .media-overview-event{backg
 html[data-theme="glass-dark"] .media-overview-events .media-overview-event:is(:hover, :focus-visible){background:rgba(255, 255, 255, 0.04)}
 html[data-theme="glass-dark"] .operations-reports.is-compact,html[data-theme="glass-dark"] .operations-incidents__list .operations-reports.is-compact{border-radius:0;background:none}
 html[data-theme="glass-dark"] .operations-incidents__list .operations-incident footer .operations-incident__count{color:inherit}
+html[data-theme="glass-dark"] .operations-report.is-update > i{background:#7fa8ff}
+html[data-theme="glass-dark"] .operations-service__update{color:#8fb2ff}
+html[data-theme="glass-dark"] .portainer-environment-fold{border-radius:14px;background:rgba(255, 255, 255, 0.012)}
+html[data-theme="glass-dark"] .portainer-environment-fold__summary:hover{background:rgba(255, 255, 255, 0.02)}
+html[data-theme="glass-dark"] .portainer-environment-fold__name strong{color:#ececef}
+html[data-theme="glass-dark"] .portainer-environment-fold__name small,html[data-theme="glass-dark"] .portainer-environment-fold__facts{color:var(--muted)}
+html[data-theme="glass-dark"] .portainer-environment-fold__facts b{color:#f2c46d}
+html[data-theme="glass-dark"] .portainer-environment-fold__chevron{color:var(--muted)}
+html[data-theme="glass-dark"] .portainer-environment-fold__subhead{color:#b4b5bc}
 
 /* ---- hand-written: scripts/themes/glass-shared.css ---- */
 /* ======================================================================
