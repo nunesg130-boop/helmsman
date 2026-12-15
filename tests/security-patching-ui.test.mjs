@@ -254,3 +254,231 @@ test("preview escapes engine text", () => {
   const html = preview({ packages: { update: [{ pkg: "<b>x</b>", from: "1", to: "2", origin: "" }], newInstall: [], remove: [], keptBack: [], foreign: [] } });
   assert.doesNotMatch(html, /<b>x<\/b>/);
 });
+
+// ------------------------------------------------------------ controller --
+
+import { readFile } from "node:fs/promises";
+import { createSecurityController } from "../src/ui/security.js";
+
+const flush = async (times = 8) => {
+  for (let index = 0; index < times; index += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+function environment(api) {
+  const listeners = new Map();
+  const timers = new Map();
+  let nextTimer = 1;
+  const toasts = [];
+  const document = {
+    visibilityState: "visible",
+    activeElement: null,
+    addEventListener(type, listener) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(listener);
+    },
+    removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
+    querySelector: () => null
+  };
+  const root = { markup: "", contains: () => true };
+  const controller = createSecurityController({
+    setMarkup: (element, markup) => { element.markup = markup; },
+    toast: (message, tone) => toasts.push({ message, tone }),
+    api,
+    openModal: () => {},
+    now: () => now,
+    document,
+    setInterval: (callback, ms) => {
+      const handle = nextTimer++;
+      timers.set(handle, { callback, ms });
+      return handle;
+    },
+    clearInterval: (handle) => timers.delete(handle)
+  });
+  const dispatch = (type, target) => {
+    for (const listener of [...(listeners.get(type) || [])]) listener({ type, target });
+  };
+  const click = (dataset) => {
+    const target = { dataset };
+    target.closest = (selector) => (selector === "[data-security-action]" ? target : null);
+    dispatch("click", target);
+  };
+  const toggleCalm = (id, open) => dispatch("toggle", { open, dataset: { calmFold: id } });
+  const runTimers = (ms) => { for (const timer of [...timers.values()]) if (timer.ms === ms) timer.callback(); };
+  return { controller, root, timers, toasts, click, toggleCalm, runTimers };
+}
+
+function patchingApi(overview, handlers = {}) {
+  const calls = [];
+  const api = async (path, options = {}) => {
+    const method = options.method || "GET";
+    calls.push({ path, method, body: options.body });
+    if (path === "/api/v2/security/patching") return typeof overview === "function" ? overview() : response(overview);
+    for (const [prefix, handler] of Object.entries(handlers)) {
+      if (path.startsWith(prefix)) return handler(path, options);
+    }
+    return { available: true, reason: null, fetchedAt: "2026-12-15T10:00:00.000Z", lastGoodAt: "2026-12-15T10:00:00.000Z", engine: { items: [], computedAt: 1, counts: {} } };
+  };
+  return { api, calls };
+}
+
+test("patching route renders the Patching page", async () => {
+  const { api } = patchingApi(quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 1) }));
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  assert.equal(env.controller.route(), "security-patching");
+  assert.match(env.root.markup, /<h2>Patching<\/h2>/);
+  assert.match(env.root.markup, /data-security-action="patch-preview"/);
+  env.controller.unmount();
+});
+
+test("security overview summary gets the patching line only when something needs you", async () => {
+  const quiet = environment(patchingApi(quietOverviewFixture()).api);
+  quiet.controller.mount(quiet.root, "overview");
+  await flush();
+  assert.doesNotMatch(quiet.root.markup, /go-patching/);
+  quiet.controller.unmount();
+  const busy = environment(patchingApi(overviewFixture()).api);
+  busy.controller.mount(busy.root, "overview");
+  await flush();
+  assert.match(busy.root.markup, /data-security-action="go-patching"/);
+  busy.controller.unmount();
+});
+
+test("preview opens the sheet; Patch now is sent once even when tapped twice", async () => {
+  let release;
+  const { api, calls } = patchingApi(quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 1) }), {
+    "/api/v2/security/patch/preview": () => ({ ok: true, job: jobFixture(), view: previewFixture() }),
+    "/api/v2/security/patch/confirm": () => new Promise((resolve) => { release = () => resolve({ ok: true, job: jobFixture({ state: "confirmed", confirmedAt: now }) }); }),
+    "/api/v2/security/patch/job/": () => ({ ok: true, job: jobFixture({ state: "upgrading", confirmedAt: now }), running: { id: "dddddddddddd", state: "upgrading", steps: [] } })
+  });
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-preview", vmid: "110" });
+  await flush();
+  assert.deepEqual(calls.find(({ path }) => path === "/api/v2/security/patch/preview").body, { vmid: 110 });
+  assert.match(env.root.markup, /data-security-action="patch-confirm"/);
+  env.click({ securityAction: "patch-confirm", jobId: "dddddddddddd", hash: "a".repeat(64) });
+  env.click({ securityAction: "patch-confirm", jobId: "dddddddddddd", hash: "a".repeat(64) });
+  await flush();
+  assert.equal(calls.filter(({ path }) => path === "/api/v2/security/patch/confirm").length, 1);
+  release();
+  await flush();
+  assert.deepEqual(calls.find(({ path }) => path === "/api/v2/security/patch/confirm").body, { jobId: "dddddddddddd", hash: "a".repeat(64) });
+  assert.doesNotMatch(env.root.markup, /patch-confirm/);
+  assert.ok([...env.timers.values()].some(({ ms }) => ms === 3000), "the job is followed every 3 s");
+  env.runTimers(3000);
+  await flush();
+  assert.match(env.root.markup, /Updating/);
+  env.controller.unmount();
+});
+
+test("job poll failure keeps the last step and says the engine can't be reached", async () => {
+  let fail = false;
+  const { api } = patchingApi(quietOverviewFixture(), {
+    "/api/v2/security/patch/preview": () => ({ ok: true, job: jobFixture(), view: previewFixture() }),
+    "/api/v2/security/patch/confirm": () => ({ ok: true, job: jobFixture({ state: "confirmed", confirmedAt: now }) }),
+    "/api/v2/security/patch/job/": () => {
+      if (fail) throw Object.assign(new Error("The security engine could not be reached."), { status: 502, code: "UNREACHABLE" });
+      return { ok: true, job: jobFixture({ state: "rebooting", confirmedAt: now }), running: null };
+    }
+  });
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-preview", vmid: "110" });
+  await flush();
+  env.click({ securityAction: "patch-confirm", jobId: "dddddddddddd", hash: "a".repeat(64) });
+  await flush();
+  env.runTimers(3000);
+  await flush();
+  assert.match(plain(env.root.markup), /Restarting/);
+  fail = true;
+  env.runTimers(3000);
+  await flush();
+  assert.match(plain(env.root.markup), /Restarting/);
+  assert.match(plain(env.root.markup), /Can't reach the engine, still trying/);
+  env.controller.unmount();
+});
+
+test("a refused action shows the engine's sentence and keeps the sheet", async () => {
+  const { api } = patchingApi(quietOverviewFixture(), {
+    "/api/v2/security/patch/preview": () => ({ ok: true, job: jobFixture(), view: previewFixture() }),
+    "/api/v2/security/patch/confirm": () => { throw Object.assign(new Error("This preview is too old. Make a new one."), { status: 409, code: "PATCH_REFUSED" }); }
+  });
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-preview", vmid: "110" });
+  await flush();
+  env.click({ securityAction: "patch-confirm", jobId: "dddddddddddd", hash: "a".repeat(64) });
+  await flush();
+  assert.match(env.root.markup, /This preview is too old\. Make a new one\./);
+  assert.match(env.root.markup, /patch-preview-title/);
+  env.controller.unmount();
+});
+
+test("cancel preview sends the job id and returns to the page", async () => {
+  const { api, calls } = patchingApi(quietOverviewFixture(), {
+    "/api/v2/security/patch/preview": () => ({ ok: true, job: jobFixture(), view: previewFixture() }),
+    "/api/v2/security/patch/cancel": () => ({ ok: true, job: jobFixture({ outcome: "cancelled" }) })
+  });
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-preview", vmid: "110" });
+  await flush();
+  env.click({ securityAction: "patch-cancel", jobId: "dddddddddddd" });
+  await flush();
+  assert.deepEqual(calls.find(({ path }) => path === "/api/v2/security/patch/cancel").body, { jobId: "dddddddddddd" });
+  assert.doesNotMatch(env.root.markup, /patch-preview-title/);
+  env.controller.unmount();
+});
+
+test("emergency stop asks first, then sends {} once", async () => {
+  const { api, calls } = patchingApi(quietOverviewFixture(), {
+    "/api/v2/security/patch/stop": () => ({ ok: true, stop: { engine: true, norco: false, any: true } })
+  });
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-stop-ask" });
+  await flush();
+  assert.match(plain(env.root.markup), /Stop all patching\?/);
+  env.click({ securityAction: "patch-stop-keep" });
+  await flush();
+  assert.doesNotMatch(plain(env.root.markup), /Stop all patching\?/);
+  env.click({ securityAction: "patch-stop-ask" });
+  env.click({ securityAction: "patch-stop" });
+  await flush();
+  const stops = calls.filter(({ path }) => path === "/api/v2/security/patch/stop");
+  assert.equal(stops.length, 1);
+  assert.deepEqual(stops[0].body, {});
+  env.controller.unmount();
+});
+
+test("calm folds survive the page refreshing itself", async () => {
+  const { api } = patchingApi(overviewFixture());
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.toggleCalm(PATCHING_FOLDS.recent, true);
+  env.runTimers(60_000);
+  await flush();
+  assert.match(env.root.markup, /data-calm-fold="patching-recent" open/);
+  env.toggleCalm(PATCHING_FOLDS.recent, false);
+  env.runTimers(60_000);
+  await flush();
+  assert.doesNotMatch(env.root.markup, /data-calm-fold="patching-recent" open/);
+  env.controller.unmount();
+});
+
+test("mobile nav order: Overview, Incidents, Patching, In Depth, then Logs and Settings", async () => {
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const mobile = html.slice(html.indexOf('class="mobile-nav'));
+  const routes = [...mobile.matchAll(/class="workspace-security-only"[^>]*data-route="([^"]+)"/gu)].map((match) => match[1]);
+  assert.deepEqual(routes.slice(0, 4), ["overview", "security-incidents", "security-patching", "in-depth"]);
+  const desktop = html.slice(0, html.indexOf('class="mobile-nav'));
+  assert.match(desktop, /data-route="security-patching"/);
+});

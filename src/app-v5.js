@@ -24,6 +24,7 @@ import { createLaunchpadController } from "./ui/launchpad.js";
 import { createLaunchpadEditor } from "./ui/launchpad-editor.js";
 import { createNetworkMapController } from "./ui/network-map.js";
 import { createSecurityController } from "./ui/security.js";
+import { SECURITY_PATCHING_PATH, renderPatchingDigest } from "./ui/security-patching.js";
 
 const main = document.querySelector("#main-content");
 const appShell = document.querySelector("#app");
@@ -144,14 +145,14 @@ const SHARED_ROUTES = new Set(["logs", "settings"]);
 const SYSTEM_ROUTES = new Set(["system", "launchpad", "manual", ...SHARED_ROUTES]);
 const MEDIA_ROUTES = new Set(["overview", "discover", "library", "requests", "activity", "calendar", "health", "connections", ...SHARED_ROUTES]);
 const INFRASTRUCTURE_ROUTES = new Set(["overview", "connectors", "proxmox", "workloads", "portainer", "network", "incidents", ...SHARED_ROUTES]);
-const SECURITY_ROUTES = new Set(["overview", "security-incidents", "in-depth", ...SHARED_ROUTES]);
+const SECURITY_ROUTES = new Set(["overview", "security-incidents", "security-patching", "in-depth", ...SHARED_ROUTES]);
 // Security's own pages, as the Security controller draws them.
-const SECURITY_PAGE_ROUTES = new Set(["overview", "security-incidents", "in-depth"]);
+const SECURITY_PAGE_ROUTES = new Set(["overview", "security-incidents", "security-patching", "in-depth"]);
 const ROUTES = new Set([...SYSTEM_ROUTES, ...MEDIA_ROUTES, ...INFRASTRUCTURE_ROUTES, ...SECURITY_ROUTES, "home", "pipeline", "services", "environments", "nodes"]);
 const MEDIA_ROUTE_ALIASES = Object.freeze({ home: "overview", pipeline: "health", incidents: "health", services: "connections" });
 // Inside Security, #incidents means its own Incidents page; Infrastructure's
 // Incident center and Media's alias keep their meaning in their workspaces.
-const SECURITY_ROUTE_ALIASES = Object.freeze({ incidents: "security-incidents" });
+const SECURITY_ROUTE_ALIASES = Object.freeze({ incidents: "security-incidents", patching: "security-patching" });
 const INFRASTRUCTURE_ROUTE_ALIASES = Object.freeze({
   environments: "proxmox",
   nodes: "proxmox",
@@ -285,6 +286,7 @@ const ROUTE_TITLES = Object.freeze({
   network: "Network",
   "in-depth": "In Depth",
   "security-incidents": "Incidents",
+  "security-patching": "Patching",
   launchpad: "Launchpad",
   manual: "Manual",
   logs: "Logs",
@@ -310,6 +312,9 @@ function savedSidebarCollapsed() {
 }
 
 const state = {
+  // System overview's patching digest: the last /api/v2/security/patching
+  // answer, read at most once a minute while the overview shows.
+  systemPatching: { response: null, readAt: 0, loading: false },
   route: "overview",
   workspace: savedWorkspace(),
   sidebarCollapsed: savedSidebarCollapsed(),
@@ -2337,11 +2342,13 @@ function renderSystemOverview() {
   const systemCopy = monitored.length
     ? overall === "healthy" ? "Every monitored media and infrastructure service is healthy." : "One or more monitored services needs attention."
     : "Connect media or infrastructure services to begin monitoring system health.";
+  refreshSystemPatchingDigest();
   return `<div class="page system-overview-page">
     <section class="system-overview-hero">
       <div><span class="section-kicker">All systems</span><h2>System overview</h2><p>Media and infrastructure health in one live, read-only view.</p></div>
       <span class="operations-status-badge is-${escapeHtml(statusClass(overall))}"><i aria-hidden="true"></i>${escapeHtml(statusLabel(overall))}</span>
     </section>
+    ${renderPatchingDigest(state.systemPatching.response)}
     <div class="system-overview-grid">
       <section class="system-overview-card system-overview-card--health" aria-labelledby="system-health-title">
         <header><div><span class="section-kicker">Live assessment</span><h3 id="system-health-title">System health</h3></div></header>
@@ -4013,8 +4020,31 @@ function normalizedSecurityConfiguration() {
     certificateFingerprint: fingerprint,
     targetRevision: safeSessionText(raw.targetRevision, "", 100),
     credentialConfigured: raw.credentialConfigured === true,
-    credentialUpdatedAt: safeSessionText(raw.credentialUpdatedAt, "", 40)
+    credentialUpdatedAt: safeSessionText(raw.credentialUpdatedAt, "", 40),
+    patchKeyConfigured: raw.patchKeyConfigured === true
   };
+}
+
+// The digest's data. Only with an engine connected and enabled; a failed read
+// leaves nothing to show (the digest never shows stale data).
+const SYSTEM_PATCHING_REFRESH_MS = 60_000;
+function refreshSystemPatchingDigest() {
+  const digest = state.systemPatching;
+  const engine = normalizedSecurityConfiguration();
+  if (!engine || engine.enabled === false) {
+    digest.response = null;
+    return;
+  }
+  if (digest.loading || Date.now() - digest.readAt < SYSTEM_PATCHING_REFRESH_MS) return;
+  digest.loading = true;
+  digest.readAt = Date.now();
+  api(SECURITY_PATCHING_PATH)
+    .then((result) => { digest.response = result; })
+    .catch(() => { digest.response = null; })
+    .finally(() => {
+      digest.loading = false;
+      if (state.workspace === "system" && state.route === "system") renderPage({ preserveFocus: true });
+    });
 }
 
 function securityConfigurationById(serviceId) {
@@ -8582,6 +8612,7 @@ const SEARCH_PAGES = Object.freeze([
   { workspace: "infrastructure", route: "incidents", title: "Incidents", area: "Infrastructure", terms: "alerts problems" },
   { workspace: "security", route: "overview", title: "Security overview", area: "Security", terms: "vulnerabilities fix plan kev patches updates cve" },
   { workspace: "security", route: "security-incidents", title: "Security incidents", area: "Security", terms: "detection alerts logins" },
+  { workspace: "security", route: "security-patching", title: "Patching", area: "Security", terms: "patch updates apt preview emergency stop" },
   { workspace: "security", route: "in-depth", title: "Security in depth", area: "Security", terms: "machines public routes container images unknowns exclusions accepted risks holds" },
   { workspace: "system", route: "logs", title: "Logs", area: "Shared", terms: "journal loki events" },
   { workspace: "system", route: "settings", title: "Settings", area: "Shared", terms: "sessions network security" }
@@ -10765,6 +10796,7 @@ function renderSecurityModal(service = null) {
         <fieldset class="auth-method-fieldset"><legend>Engine API token</legend><label for="security-token"><span>API token</span><input id="security-token" name="token" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" maxlength="4096" data-1p-ignore="true" data-bwignore="true" data-lpignore="true" placeholder="${service?.credentialConfigured ? "Blank keeps the saved token" : "Paste the engine's read-only API token"}" ${service?.credentialConfigured ? "" : "required"}/><small>The engine's read-only API token. Stored encrypted and sent only to the engine.</small></label><p class="auth-retention-note" data-security-credential-note>${service?.credentialConfigured ? "Leave the token blank to keep the protected value." : "The token is write-only and never returned to this browser."}</p></fieldset>
         <div class="form-grid form-grid--two"><label class="check-row"><input name="enabled" type="checkbox" ${service?.enabled === false ? "" : "checked"}/><span><strong>Enable this connection</strong><small>Disabled connections are kept but not read.</small></span></label><label class="check-row"><input name="monitoringEnabled" type="checkbox" ${service?.monitoringEnabled === false ? "" : "checked"}/><span><strong>Monitor the engine</strong><small>Check its health and whether its fix plan is current.</small></span></label></div>
         <div class="credential-state ${service?.credentialConfigured ? "is-configured" : ""}">${icon(service?.credentialConfigured ? "check" : "lock")}<div><strong>${service?.credentialConfigured ? "Protected API token saved" : "No API token saved"}</strong><span>Saved token values are encrypted, destination-bound, and cannot be displayed by this interface.</span></div></div>
+        <fieldset class="auth-method-fieldset"><legend>Patch key (optional)</legend><label for="security-patch-key"><span>Patch key</span><input id="security-patch-key" name="patchKey" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" maxlength="4096" data-1p-ignore="true" data-bwignore="true" data-lpignore="true" placeholder="${service?.patchKeyConfigured ? "Blank keeps the saved key" : "Paste the key from the admin page"}" /><small>Lets the owner preview and start patches from Helmsman, and turn the emergency stop on. Made on the admin page's Access tab with Allow Helmsman to patch. Helmy never gets it.</small></label>${service?.patchKeyConfigured ? `<label class="check-row"><input name="removePatchKey" type="checkbox" /><span><strong>Remove patch key</strong><small>Patch buttons disappear until a new key is saved.</small></span></label>` : ""}</fieldset>
         ${health ? `<div class="service-health-inline" aria-label="Saved security engine monitor status"><span class="health-dot is-${statusClass(health.state)}" aria-hidden="true"></span><div class="service-health-inline__copy"><small>Saved monitor</small><strong>${escapeHtml(securityConnectionLabel(service))}</strong></div><span>${escapeHtml([health.version ? `Engine ${health.version}` : "", health.latencyMs === null ? "" : `${health.latencyMs} ms`].filter(Boolean).join(" · "))}</span><span>${escapeHtml(formatTime(health.checkedAt))}</span></div>` : ""}
         <div class="connection-test-result" id="security-test-result" role="status" aria-live="polite" hidden><span class="health-dot is-checking" aria-hidden="true"></span><div><span class="connection-test-result__kicker">Current connection test</span><strong data-test-title></strong><small data-test-detail></small><div data-test-capabilities></div><small class="connection-test-result__note" data-test-note></small></div></div>
         <p class="form-error" id="security-error" role="alert"></p>
@@ -11527,12 +11559,23 @@ async function submitSecurityService(form) {
   submit.disabled = true;
   submit.setAttribute("aria-busy", "true");
   try {
-    await api(serviceId
+    const saved = await api(serviceId
       ? `/api/v2/infrastructure/services/${encodeURIComponent(serviceId)}`
       : "/api/v2/infrastructure/services", {
       method: serviceId ? "PUT" : "POST",
       body: securityDraftBody(form)
     });
+    // The patch key has its own write-only route; blank keeps the saved key.
+    const patchKeyInput = form.querySelector("#security-patch-key");
+    const patchKey = String(patchKeyInput?.value || "").trim();
+    const savedId = String(saved?.id || serviceId || "");
+    if (savedId && (patchKey || form.querySelector("input[name='removePatchKey']")?.checked)) {
+      await api(`/api/v2/infrastructure/services/${encodeURIComponent(savedId)}/patch-key`, patchKey
+        ? { method: "PUT", body: { patchKey } }
+        : { method: "DELETE" });
+    }
+    if (patchKeyInput) patchKeyInput.value = "";
+    state.systemPatching.readAt = 0;
     closeModal();
     await loadAuthenticatedData({ refresh: true });
     state.lastMarkup = "";
