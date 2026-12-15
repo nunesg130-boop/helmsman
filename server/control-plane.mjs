@@ -914,6 +914,17 @@ function infrastructureServiceCredentialNamespaces(credentials, serviceId) {
   return Object.keys(credentials.credentials || {}).filter((namespace) => namespace.startsWith(prefix));
 }
 
+// The engine's optional patch key lives beside the read token, in the same
+// destination-bound namespace, so a changed address or pin can never send it
+// anywhere new. Only whether it exists ever leaves the server.
+const SECURITY_PATCH_KEY_FIELD = "patchKey";
+const SECURITY_PATCH_KEY = /^[A-Za-z0-9\-._~+/]+=*$/u;
+
+function securityPatchKeyConfigured(credentials, service, policy) {
+  const namespace = infrastructureServiceCredentialNamespace(service, policy);
+  return Boolean(namespace && credentials.credentials?.[namespace]?.[SECURITY_PATCH_KEY_FIELD]?.configured === true);
+}
+
 function infrastructureServiceCredentialMetadata(credentials, service, policy) {
   const namespace = infrastructureServiceCredentialNamespace(service, policy);
   const fields = infrastructureServiceCredentialFields(
@@ -1029,6 +1040,7 @@ function infrastructureServiceMetadata(state, credentials, service) {
     updatedAt: service.updatedAt,
     credentialConfigured: credential.configured,
     credentialUpdatedAt: credential.updatedAt,
+    ...(service.type === "security" ? { patchKeyConfigured: securityPatchKeyConfigured(credentials, service, state.policy) } : {}),
     credentialFields: infrastructureServiceCredentialDefinitions(service.type, authMode)
       .map(({ id, label, hint }) => ({ id, label, hint })),
     authOptions: infrastructureServiceAuthOptions(service.type).map((option) => ({
@@ -3927,6 +3939,14 @@ export async function createControlPlane(options) {
         const previousNamespace = infrastructureServiceCredentialNamespace(previous, state.policy);
         const nextNamespace = infrastructureServiceCredentialNamespace(nextService, state.policy);
         let stagedCredential = false;
+        // The patch key follows a new token or a new approval, but never a
+        // new address, pin or engine type (securityChanged).
+        const carryPatchKey = type === "security"
+          && previous?.type === "security"
+          && !securityChanged
+          && previousNamespace
+          && previousNamespace !== nextNamespace
+          && credentialStore.hasCredential(previousNamespace, SECURITY_PATCH_KEY_FIELD);
         try {
           if (submittedCredentials) {
             await credentialStore.replaceServiceCredentials(nextNamespace, submittedCredentials);
@@ -3936,6 +3956,11 @@ export async function createControlPlane(options) {
               credentialStore.replaceServiceCredentials(nextNamespace, serviceCredentials)
             ));
             stagedCredential = true;
+          }
+          if (carryPatchKey && stagedCredential) {
+            await credentialStore.useCredential(previousNamespace, SECURITY_PATCH_KEY_FIELD, (patchKey) => (
+              credentialStore.setCredential(nextNamespace, SECURITY_PATCH_KEY_FIELD, Buffer.from(patchKey))
+            ));
           }
           const revision = state.revision;
           try {
@@ -3989,6 +4014,52 @@ export async function createControlPlane(options) {
         state.infrastructureServices[savedService.id]
       )
     );
+  }
+
+  // PUT { patchKey } saves the security engine's optional patch key; DELETE
+  // removes it. Write-only: the answer says only whether one is saved.
+  async function securityPatchKeyApi(request, response, id) {
+    if (!["PUT", "DELETE"].includes(request.method)) {
+      await authenticate(request, { requireCsrf: false, requireFresh: false });
+      fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
+    }
+    await authenticate(request, true);
+    let patchKey = null;
+    if (request.method === "PUT") {
+      const body = requirePlainObject(await readBoundedJson(request));
+      requireExactKeys(body, ["patchKey"]);
+      if (typeof body.patchKey !== "string"
+        || Buffer.byteLength(body.patchKey, "utf8") > 4096
+        || !SECURITY_PATCH_KEY.test(body.patchKey)) {
+        fail(400, "INVALID_CREDENTIAL", "Enter the patch key exactly as the admin page showed it.");
+      }
+      patchKey = Buffer.from(body.patchKey, "utf8");
+      body.patchKey = undefined;
+    }
+    try {
+      await serializeServiceMutation(async () => {
+        const { state, service } = infrastructureServiceById(id);
+        if (service.type !== "security") fail(404, "NOT_FOUND", "Not found.");
+        const namespace = infrastructureServiceCredentialNamespace(service, state.policy);
+        if (patchKey) {
+          await credentialStore.setCredential(namespace, SECURITY_PATCH_KEY_FIELD, patchKey);
+        } else {
+          await credentialStore.removeCredential(namespace, SECURITY_PATCH_KEY_FIELD);
+        }
+      });
+    } finally {
+      patchKey?.fill(0);
+    }
+    recordEvent({
+      level: "info",
+      category: "connector",
+      event: "security_patch_key",
+      outcome: request.method === "PUT" ? "saved" : "removed",
+      service: "security",
+      targetType: "infrastructure_service",
+      targetId: id
+    });
+    sendJson(response, 200, { patchKeyConfigured: request.method === "PUT" });
   }
 
   async function infrastructureServicesApi(request, response, id = null) {
@@ -5974,6 +6045,14 @@ export async function createControlPlane(options) {
       );
       if (infrastructureServiceTestMatch) {
         await testInfrastructureService(request, response, infrastructureServiceTestMatch[1]);
+        return true;
+      }
+      const securityPatchKeyMatch = url.pathname.match(
+        /^\/api\/v2\/infrastructure\/services\/([a-f0-9-]+)\/patch-key$/u
+      );
+      if (securityPatchKeyMatch) {
+        if (url.search) fail(404, "NOT_FOUND", "Not found.");
+        await securityPatchKeyApi(request, response, securityPatchKeyMatch[1]);
         return true;
       }
       const infrastructureServiceMatch = url.pathname.match(

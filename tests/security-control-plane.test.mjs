@@ -1001,3 +1001,118 @@ test("the patching overview stays cached past browsing eviction", async () => {
     await stop(context);
   }
 });
+
+const PATCH_KEY = "hs_patch-key-that-must-stay-encrypted-and-write-only";
+
+function putPatchKey(context, authentication, id, patchKey, method = "PUT") {
+  return request(context.port, `/api/v2/infrastructure/services/${id}/patch-key`, {
+    method,
+    ...authentication,
+    ...(method === "PUT" ? { body: { patchKey } } : {})
+  });
+}
+
+async function engineMetadata(context, authentication, id) {
+  const list = await get(context, authentication, "/api/v2/infrastructure/services");
+  const services = Array.isArray(list.json) ? list.json : list.json.services || list.json.items || [];
+  return { raw: list, service: services.find((entry) => entry.id === id) };
+}
+
+test("patch key saves, reports configured, and is never returned", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    assert.equal(engine.patchKeyConfigured, false);
+    const saved = await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    assert.deepEqual(saved.json, { patchKeyConfigured: true });
+    const { raw, service } = await engineMetadata(context, authentication, engine.id);
+    assert.equal(service.patchKeyConfigured, true);
+    assert.equal(JSON.stringify(raw.json).includes(PATCH_KEY), false);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("saving the connector with a new token keeps the patch key", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    const updated = await request(context.port, `/api/v2/infrastructure/services/${engine.id}`, {
+      method: "PUT",
+      ...authentication,
+      body: { credentials: { token: `${SECURITY_TOKEN}-rotated` } }
+    });
+    assert.equal(updated.status, 200, JSON.stringify(updated.json));
+    assert.equal(updated.json.patchKeyConfigured, true);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("changing the engine address drops the patch key", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    const updated = await request(context.port, `/api/v2/infrastructure/services/${engine.id}`, {
+      method: "PUT",
+      ...authentication,
+      body: { url: "https://security-1.test:9443/", credentials: { token: SECURITY_TOKEN } }
+    });
+    assert.equal(updated.status, 200, JSON.stringify(updated.json));
+    assert.equal(updated.json.patchKeyConfigured, false);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("DELETE removes the patch key", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    const removed = await putPatchKey(context, authentication, engine.id, null, "DELETE");
+    assert.equal(removed.status, 200, JSON.stringify(removed.json));
+    assert.deepEqual(removed.json, { patchKeyConfigured: false });
+    const { service } = await engineMetadata(context, authentication, engine.id);
+    assert.equal(service.patchKeyConfigured, false);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("patch key routes need a session with CSRF, a valid key, and a security engine", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    const noCsrf = await request(context.port, `/api/v2/infrastructure/services/${engine.id}/patch-key`, {
+      method: "PUT", cookie: authentication.cookie, origin: authentication.origin, body: { patchKey: PATCH_KEY }
+    });
+    assert.equal(noCsrf.status, 403, JSON.stringify(noCsrf.json));
+    const anonymous = await request(context.port, `/api/v2/infrastructure/services/${engine.id}/patch-key`, {
+      method: "PUT", origin: context.origin, body: { patchKey: PATCH_KEY }
+    });
+    assert.equal(anonymous.status, 401);
+    for (const patchKey of ["", "has space", "x".repeat(5000), 42]) {
+      const bad = await putPatchKey(context, authentication, engine.id, patchKey);
+      assert.equal(bad.status, 400, `${String(patchKey).slice(0, 10)}: ${JSON.stringify(bad.json)}`);
+    }
+    const extra = await request(context.port, `/api/v2/infrastructure/services/${engine.id}/patch-key`, {
+      method: "PUT", ...authentication, body: { patchKey: PATCH_KEY, other: 1 }
+    });
+    assert.equal(extra.status, 400);
+    const missing = await putPatchKey(context, authentication, "00000000-0000-4000-8000-000000000000", PATCH_KEY);
+    assert.equal(missing.status, 404);
+    const getMethod = await request(context.port, `/api/v2/infrastructure/services/${engine.id}/patch-key`, { ...authentication });
+    assert.equal(getMethod.status, 405);
+  } finally {
+    await stop(context);
+  }
+});
