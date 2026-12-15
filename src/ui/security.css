@@ -860,6 +860,13 @@
   gap: 12px;
 }
 
+/* Phones: room under the last row so the floating helper never covers it. */
+@media (max-width: 760px) {
+  .calm-page {
+    padding-bottom: 120px;
+  }
+}
+
 .calm-card,
 .calm-digest {
   display: grid;
@@ -1150,8 +1157,10 @@
   font-size: 13px;
 }
 
-.calm-stop {
+.button.calm-stop,
+.button.button--compact.calm-stop {
   border-color: var(--sec-danger);
+  background: var(--sec-danger-soft);
   color: var(--sec-danger);
 }
 

@@ -4650,7 +4650,8 @@ export async function createControlPlane(options) {
       });
       throwSecurityPatchError(error);
     }
-    if (SECURITY_PATCH_CHANGES.has(action)) {
+    // A job that just ended changed what is waiting and what is running.
+    if (SECURITY_PATCH_CHANGES.has(action) || (action === "job" && typeof result?.job?.outcome === "string")) {
       const overview = authorizeSecurityRoute("remediationOverview", "GET", {});
       securityCache.expire(`${service.id}:${service.targetRevision}:${overview.routeId}:${overview.path}`);
     }

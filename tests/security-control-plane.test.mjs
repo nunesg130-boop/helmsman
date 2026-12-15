@@ -1320,3 +1320,26 @@ test("the patching overview says whether this session can patch", async () => {
     await stop(context);
   }
 });
+
+test("a job read that reports an ended job refreshes the patching overview", async () => {
+  let ended = false;
+  const context = await start({
+    read: () => ({ needsYou: [], patchFromHelmsman: true }),
+    patch: (input) => (input.action === "job"
+      ? { job: { id: "dddddddddddd", state: ended ? "done" : "upgrading", outcome: ended ? "done" : null }, running: null }
+      : { job: { id: "dddddddddddd" } })
+  });
+  try {
+    const { authentication } = await engineWithKey(context);
+    await get(context, authentication, "/api/v2/security/patching");
+    await get(context, authentication, "/api/v2/security/patch/job/dddddddddddd");
+    await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(context.reads.length, 1, "a running job leaves the overview cached");
+    ended = true;
+    await get(context, authentication, "/api/v2/security/patch/job/dddddddddddd");
+    await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(context.reads.length, 2, "an ended job makes the next overview read fresh");
+  } finally {
+    await stop(context);
+  }
+});

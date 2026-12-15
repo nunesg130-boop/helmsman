@@ -264,7 +264,7 @@ const flush = async (times = 8) => {
   for (let index = 0; index < times; index += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-function environment(api) {
+function environment(api, extra = {}) {
   const listeners = new Map();
   const timers = new Map();
   let nextTimer = 1;
@@ -292,7 +292,8 @@ function environment(api) {
       timers.set(handle, { callback, ms });
       return handle;
     },
-    clearInterval: (handle) => timers.delete(handle)
+    clearInterval: (handle) => timers.delete(handle),
+    ...extra
   });
   const dispatch = (type, target) => {
     for (const listener of [...(listeners.get(type) || [])]) listener({ type, target });
@@ -481,4 +482,22 @@ test("mobile nav order: Overview, Incidents, Patching, In Depth, then Logs and S
   assert.deepEqual(routes.slice(0, 4), ["overview", "security-incidents", "security-patching", "in-depth"]);
   const desktop = html.slice(0, html.indexOf('class="mobile-nav'));
   assert.match(desktop, /data-route="security-patching"/);
+});
+
+test("opening the preview and starting a patch scroll back to the top", async () => {
+  let scrolls = 0;
+  const { api } = patchingApi(quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 1) }), {
+    "/api/v2/security/patch/preview": () => ({ ok: true, job: jobFixture(), view: previewFixture() }),
+    "/api/v2/security/patch/confirm": () => ({ ok: true, job: jobFixture({ state: "confirmed", confirmedAt: now }) })
+  });
+  const env = environment(api, { scrollToTop: () => { scrolls += 1; } });
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-preview", vmid: "110" });
+  await flush();
+  assert.equal(scrolls, 1);
+  env.click({ securityAction: "patch-confirm", jobId: "dddddddddddd", hash: "a".repeat(64) });
+  await flush();
+  assert.equal(scrolls, 2);
+  env.controller.unmount();
 });

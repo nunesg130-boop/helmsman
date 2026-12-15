@@ -951,6 +951,11 @@ export function createSecurityController(deps) {
   // ----------------------------------------------------------- patching --
 
   const JOB_POLL_MS = 3000;
+  // The sheet replaces the page: start each at its top, not mid-list.
+  const scrollToTop = () => {
+    if (typeof deps.scrollToTop === "function") deps.scrollToTop();
+    else globalThis.scrollTo?.({ top: 0 });
+  };
   const JOB_ID = /^[0-9a-f]{12}$/u;
   const HASH = /^[0-9a-f]{64}$/u;
 
@@ -994,6 +999,7 @@ export function createSecurityController(deps) {
     void patchAction("preview", "/api/v2/security/patch/preview", { vmid }, (result) => {
       state.patching.preview = { job: result?.job ?? null, view: result?.view ?? null };
       startTick();
+      scrollToTop();
     });
   }
 
@@ -1005,6 +1011,7 @@ export function createSecurityController(deps) {
       stopTick();
       state.patching.job = { job: { vmid: machine.vmid, machine: machine.machine, ...(result?.job ?? {}), id: result?.job?.id ?? jobId }, running: null, error: null };
       startJobPolling();
+      scrollToTop();
       void loadPatching();
     });
   }
@@ -1019,6 +1026,7 @@ export function createSecurityController(deps) {
     void patchAction("cancel", "/api/v2/security/patch/cancel", { jobId }, () => {
       state.patching.preview = null;
       stopTick();
+      scrollToTop();
       void loadPatching();
     });
   }
