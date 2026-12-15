@@ -293,6 +293,13 @@ function normalizeValue(value, schema) {
   return out;
 }
 
+// The same schema language for the patch module (security-patch.mjs), so its
+// answers are reduced by exactly the rules the reads use.
+export const SECURITY_SCHEMA = Object.freeze({ STRING, NUMBER, BOOLEAN, TRI, arrayOf, objectOf });
+export function normalizeSecuritySchema(value, schema) {
+  return normalizeValue(value, schema);
+}
+
 const TARGET = objectOf({
   assetKey: STRING,
   assetName: STRING,

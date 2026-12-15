@@ -26,7 +26,8 @@ import { probeLoki } from "./loki-probes.mjs";
 import { performLokiUpstreamRequest } from "./loki-transport.mjs";
 import { authorizeSecurityRoute } from "./security.mjs";
 import { createSecurityPlanCache, probeSecurity } from "./security-probes.mjs";
-import { performSecurityUpstreamRequest } from "./security-transport.mjs";
+import { performSecurityPatchRequest, performSecurityUpstreamRequest } from "./security-transport.mjs";
+import { authorizePatchAction } from "./security-patch.mjs";
 import { createMediaArtworkCache, MEDIA_ARTWORK_LIMITS } from "./media-artwork.mjs";
 import { createSeerrRequestMetadataEnricher } from "./seerr-request-metadata.mjs";
 import { normalizeSeerrSeriesSeasons } from "./seerr-series-seasons.mjs";
@@ -1676,6 +1677,7 @@ export async function createBroker(options = {}) {
   const dispatchPortainer = tracedDispatcher("portainer", options.dispatchPortainer || performPortainerUpstreamRequest, diagnostics);
   const dispatchLoki = tracedDispatcher("loki", options.dispatchLoki || performLokiUpstreamRequest, diagnostics);
   const dispatchSecurity = tracedDispatcher("security", options.dispatchSecurity || performSecurityUpstreamRequest, diagnostics);
+  const dispatchSecurityPatch = tracedDispatcher("security-patch", options.dispatchSecurityPatch || performSecurityPatchRequest, diagnostics);
   const limits = {
     maxApiResponseBytes: options.maxApiResponseBytes || DEFAULT_MAX_API_RESPONSE_BYTES,
     maxImageResponseBytes: options.maxImageResponseBytes || DEFAULT_MAX_IMAGE_RESPONSE_BYTES,
@@ -2876,6 +2878,42 @@ export async function createBroker(options = {}) {
     }, input.routeId, input.parameters || {});
   }
 
+  // One patch action with the engine's patch key (security-patch.mjs's fixed
+  // table). The control plane decides who may ask; this only sends it.
+  async function executeSecurityPatch(input) {
+    if (!input || input.service?.type !== "security") {
+      throw new BrokerError(400, "INFRASTRUCTURE_SERVICE_TYPE_NOT_SUPPORTED", "That security engine action is not supported.");
+    }
+    const parsedTarget = typeof input.target === "string" ? parseServiceUrl(input.target) : input.target;
+    if (!parsedTarget || parsedTarget.protocol !== "https:") {
+      throw new BrokerError(400, "HTTPS_REQUIRED", "The security engine connection must use HTTPS.");
+    }
+    // Refuse unknown actions and fields before any address is resolved.
+    const request = authorizePatchAction(input.action, input.input);
+    const state = store.snapshot();
+    const resolution = input.targetResolution || await resolveAndAuthorizeTarget(parsedTarget, state.policy, {
+      lookup,
+      approvedHostCidrs: input.service.approvedHostCidrs || []
+    });
+    const release = reserveServiceCapacity(`security:${String(input.service.targetRevision || "draft").slice(0, 80)}`);
+    try {
+      return await dispatchSecurityPatch({
+        target: parsedTarget,
+        targetResolution: resolution,
+        patchKey: input.patchKey,
+        fingerprint: input.service.certificateFingerprint,
+        action: request.action,
+        input: input.input,
+        signal: input.signal ? anySignal([shutdownController.signal, input.signal]) : shutdownController.signal,
+        version: VERSION,
+        // Read by request tracing only; the transport ignores it.
+        route: { service: "security", method: request.method, path: request.path }
+      });
+    } finally {
+      release();
+    }
+  }
+
   async function testDraftInfrastructureConnection(input) {
     if (!input || input.type !== "proxmox") {
       throw new BrokerError(400, "INFRASTRUCTURE_TYPE_NOT_SUPPORTED", "That infrastructure target type is not supported.");
@@ -3312,6 +3350,7 @@ export async function createBroker(options = {}) {
     testInfrastructureServiceConnection: testDraftInfrastructureServiceConnection,
     executeLokiRead,
     executeSecurityRead,
+    executeSecurityPatch,
     // Tests and the demo only; the control plane validates it and defaults
     // to its own TTL.
     ...(Number.isSafeInteger(options.securityCacheTtlMs) ? { securityCacheTtlMs: options.securityCacheTtlMs } : {}),
