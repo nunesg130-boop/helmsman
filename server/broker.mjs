@@ -3741,7 +3741,9 @@ export async function createBroker(options = {}) {
         plan: () => controlPlane.readSecurityRoute("plan"),
         item: (id) => controlPlane.readSecurityRoute("planItem", { id, page: 1, pageSize: 20 }),
         incidents: () => controlPlane.readSecurityRoute("incidents", { state: "open", page: 1, pageSize: 200 }),
-        detectionStatus: () => controlPlane.readSecurityRoute("detectionStatus")
+        detectionStatus: () => controlPlane.readSecurityRoute("detectionStatus"),
+        // Counts and states only reach Helmy (securityPatchingLine).
+        remediation: () => controlPlane.readSecurityRoute("remediationOverview")
       },
       manual: () => manual?.get?.().markdown || "",
       events: (query) => eventJournal.query(query),

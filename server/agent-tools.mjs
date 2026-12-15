@@ -1819,7 +1819,7 @@ const DEFINITIONS = [
   },
   {
     name: "security_status",
-    description: "The security engine's plan: posture, counts and the top things to do next, each with an id, open security incidents as counts, and edge protection states. Pass an id to see that item's why, exploited CVEs and findings. Read only.",
+    description: "The security engine's plan: posture, counts and the top things to do next, each with an id, open security incidents as counts, edge protection states, and patching counts. Pass an id to see that item's why, exploited CVEs and findings. Read only.",
     parameters: {
       type: "object",
       properties: { id: { type: "string", description: "A plan item id from the list, to see its findings." } },
@@ -2023,6 +2023,44 @@ export function securityEdgeLine(statusResponse) {
   return `Edge: ${parts.join("; ")}.`;
 }
 
+/**
+ * Helmy's one patching line: counts and fixed state words from the engine's
+ * "needs you" list. Never machine names, packages or the engine's own text,
+ * which could carry words planted in logs or pages.
+ */
+export function securityPatchingLine(overviewResponse) {
+  const engine = overviewResponse?.available === true && overviewResponse.engine && typeof overviewResponse.engine === "object"
+    ? overviewResponse.engine
+    : null;
+  if (!engine || !Array.isArray(engine.needsYou)) return "Patching: unknown.";
+  if (!engine.needsYou.length) return "Patching: nothing needs you.";
+  const of = (kind) => engine.needsYou.filter((entry) => entry?.kind === kind);
+  const parts = [];
+  if (of("stop").length) parts.push("stopped");
+  if (of("running").length) parts.push(`${of("running").length} running`);
+  for (const entry of of("waiting")) {
+    const count = Number.isSafeInteger(entry.count) ? entry.count : "an unknown number of";
+    const fixNow = Number.isSafeInteger(entry.fixNow) && entry.fixNow > 0 ? ` (${entry.fixNow} Fix now)` : "";
+    parts.push(`${count} ${entry.count === 1 ? "machine" : "machines"} waiting${fixNow}`);
+  }
+  if (of("failed").length) parts.push(`${of("failed").length} failed in the last 7 days`);
+  if (of("wazuh").length) parts.push("Wazuh results missing");
+  if (of("apt_problem").length) parts.push("apt check has a problem");
+  const known = new Set(["stop", "running", "waiting", "failed", "wazuh", "apt_problem"]);
+  const other = engine.needsYou.filter((entry) => !known.has(entry?.kind)).length;
+  if (other) parts.push(`${other} other ${other === 1 ? "notice" : "notices"}`);
+  return `Patching: ${parts.join("; ")}.`;
+}
+
+async function securityPatchingText(context) {
+  if (typeof context.security?.remediation !== "function") return null;
+  try {
+    return securityPatchingLine(await context.security.remediation());
+  } catch {
+    return "Patching: unknown.";
+  }
+}
+
 /** Read-only view of the security engine's plan. Engine text is untrusted. */
 async function securityStatusText(context, args) {
   const id = typeof args?.id === "string" ? args.id.trim() : "";
@@ -2080,6 +2118,8 @@ async function securityStatusText(context, args) {
     lines.push(`- [${securityTierName(item.tier)}] ${securityTarget(item.target)}: ${untrusted(item.action, 200)} (${SECURITY_EFFORT[item.effort] || "effort unknown"}) — ${untrusted(item.why, 200)}${unverified ? ` ${unverified}` : ""} (id ${untrusted(item.id, 20)})`);
   }
   if (!items.length) lines.push("Nothing to do next right now.");
+  const patching = await securityPatchingText(context);
+  if (patching) lines.push(patching);
   lines.push(...await securityIncidentLines(context));
   return lines.join("\n");
 }
