@@ -847,3 +847,314 @@
 .sec-edge__command .button {
   min-height: 36px;
 }
+
+/* ------------------------------------------------------------ calm -- */
+/*
+ * The calm rule's building blocks (security-patching.js): a line with a
+ * status word, a folding row, one card for rare parts, and the red stop
+ * banner. Normal is quiet; colour only where something needs the owner,
+ * and always beside a word. Reusable for the Helmsman-wide redesign.
+ */
+
+.calm-page {
+  gap: 12px;
+}
+
+.calm-card,
+.calm-digest {
+  display: grid;
+  min-width: 0;
+  padding: 4px 14px;
+  border: 1px solid var(--sec-card-edge);
+  border-radius: var(--radius-lg, 22px);
+  background: var(--sec-card);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 28px));
+  backdrop-filter: blur(var(--glass-blur, 28px));
+}
+
+.calm-digest {
+  margin-bottom: 14px;
+}
+
+.calm-heading {
+  padding: 12px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.calm-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: left;
+}
+
+:is(.calm-card, .calm-digest, .calm-fold__body) > .calm-line:first-child,
+.calm-card > .calm-heading + .calm-line {
+  border-top: 0;
+}
+
+.calm-line.is-link {
+  width: 100%;
+  cursor: pointer;
+}
+
+.calm-line.is-link > svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.calm-line.is-link:focus-visible {
+  border-radius: var(--radius-sm, 10px);
+  outline: 2px solid var(--sec-info);
+  outline-offset: -2px;
+}
+
+.calm-line__text {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.calm-line__aside {
+  flex: 0 1 auto;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.calm-line--two {
+  flex-wrap: nowrap;
+}
+
+.calm-line__stack {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 0;
+}
+
+.calm-line__stack strong {
+  font-size: 14px;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+
+.calm-line__stack .calm-line__text {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.calm-line.is-bad .calm-line__stack .calm-line__text {
+  color: var(--sec-danger);
+}
+
+.calm-line--two > .button {
+  flex: 0 0 auto;
+  min-height: 40px;
+}
+
+/* The status word: plain for normal, tinted only when it needs something. */
+.calm-word {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--sec-chip);
+  color: var(--sec-chip-text);
+  font-size: 12px;
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.calm-word.is-warn {
+  background: var(--sec-warning-soft);
+  color: var(--sec-warning);
+}
+
+.calm-word.is-bad {
+  background: var(--sec-danger-soft);
+  color: var(--sec-danger);
+}
+
+.calm-fold {
+  border-top: 1px solid var(--line);
+}
+
+:is(.calm-card, .calm-page) > .calm-fold:first-child {
+  border-top: 0;
+}
+
+.calm-page > .calm-fold {
+  padding: 0 14px;
+  border: 1px solid var(--sec-card-edge);
+  border-radius: var(--radius-lg, 22px);
+  background: var(--sec-card);
+}
+
+.calm-page > .calm-fold.is-warn {
+  border-color: var(--sec-banner-edge);
+  background: var(--sec-banner);
+}
+
+.calm-fold__summary {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.calm-fold__summary::-webkit-details-marker {
+  display: none;
+}
+
+.calm-fold__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.calm-fold.is-warn > .calm-fold__summary .calm-fold__title {
+  color: var(--sec-warning);
+}
+
+.calm-fold.is-bad > .calm-fold__summary .calm-fold__title {
+  color: var(--sec-danger);
+}
+
+.calm-fold__summary > svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  transform: rotate(90deg);
+  transition: transform var(--motion-fast, 140ms) ease;
+}
+
+.calm-fold[open] > .calm-fold__summary > svg {
+  transform: rotate(-90deg);
+}
+
+.calm-fold__summary:focus-visible {
+  border-radius: var(--radius-sm, 10px);
+  outline: 2px solid var(--sec-info);
+  outline-offset: -2px;
+}
+
+.calm-fold__body {
+  display: grid;
+  gap: 6px;
+  padding: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.calm-steps {
+  margin: 0;
+  padding-left: 20px;
+}
+
+/* Red: only while an emergency stop is on. */
+.calm-banner {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 13px 15px;
+  border: 1px solid var(--sec-danger);
+  border-radius: var(--radius, 16px);
+  background: var(--sec-danger-soft);
+  color: var(--sec-danger);
+}
+
+.calm-banner > svg {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+}
+
+.calm-banner > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.calm-banner strong {
+  font-size: 15px;
+}
+
+.calm-link {
+  color: var(--sec-info);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.calm-banner .calm-link {
+  color: inherit;
+}
+
+.calm-muted {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.calm-error {
+  padding: 10px 13px;
+  border-radius: var(--radius-sm, 10px);
+  background: var(--sec-danger-soft);
+  color: var(--sec-danger);
+  font-size: 13px;
+}
+
+.calm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.calm-actions > .button {
+  flex: 1 1 140px;
+  min-height: 44px;
+}
+
+.calm-confirm {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--sec-danger);
+  border-radius: var(--radius-sm, 12px);
+  background: var(--sec-danger-soft);
+  font-size: 13px;
+}
+
+.calm-stop {
+  border-color: var(--sec-danger);
+  color: var(--sec-danger);
+}
+
+.calm-sheet .sec-header > .calm-word {
+  align-self: center;
+}
