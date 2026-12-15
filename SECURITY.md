@@ -69,8 +69,8 @@ boundary when deployed.
 
 ## Security engine connection
 
-Helmsman can read a helmsman-security engine. The connection is read only and
-owner only:
+Helmsman can read a helmsman-security engine, and with an optional patch key
+it can ask the engine to patch. Everything is owner only:
 
 - every request is a fixed GET route (health, plan, one plan item, holds,
   posture, machines, issues, unknowns, public routes, container images and a
@@ -78,13 +78,22 @@ owner only:
 - the engine must use HTTPS with a pinned SHA-256 certificate fingerprint, and
   Helmsman authenticates with the engine's read-only bearer token, which is
   stored encrypted, write-only and bound to the engine's exact address;
-- Helmsman has no route that changes the engine or your machines, and no
-  generic proxy to it; the browser cannot choose an engine path;
+- reads never change anything. The only writes are five fixed patch actions
+  (preview, patch now with the previewed list's hash, cancel a preview,
+  emergency stop on, and following one job), sent with a separate patch key
+  that is stored encrypted, write-only and bound to the engine's address like
+  the token. The key is dropped if the address or pin changes. Stop off,
+  snapshots, settings and the apt check stay on the engine's admin page, and
+  the engine refuses them from this key. There is no generic proxy; the browser
+  cannot choose an engine path or send any other field;
+- every patch action needs a signed-in session with CSRF proof, and the
+  engine pings Discord and records it as from Helmsman;
 - every `/api/v2/security/*` route requires the signed-in owner. Helmsman has
   one owner today; the code marks the check that must become an owner-role
   check if viewer accounts are ever added;
 - Helmy's `security_status` tool reads the same plan, offers no actions, and
-  treats the engine's text as untrusted data;
+  treats the engine's text as untrusted data. Helmy never gets the patch key
+  or any patch tool, and sees patching only as counts and states;
 - a done-mark is stored in Helmsman only, is never presented as a fix, and is
   confirmed or contradicted only by the engine's own later scans.
 

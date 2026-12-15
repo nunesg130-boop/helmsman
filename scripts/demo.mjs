@@ -22,7 +22,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { deflateSync } from "node:zlib";
 import { createHash, randomUUID } from "node:crypto";
 import { createBroker, createHttpServer } from "../server/broker.mjs";
-import { authorizeSecurityRoute, normalizeSecurityResponse } from "../server/security.mjs";
+import { SecurityError, authorizeSecurityRoute, normalizeSecurityResponse } from "../server/security.mjs";
+import { authorizePatchAction, normalizePatchResponse } from "../server/security-patch.mjs";
 import { MANUAL_TEMPLATE } from "../src/ui/manual-markdown.js";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -43,6 +44,7 @@ function parseArguments(argv) {
     else if (argument === "--stale-security") options.staleSecurity = true;
     else if (argument === "--security-down") options.securityDown = true;
     else if (argument === "--edge-unknown") options.edgeUnknown = true;
+    else if (argument === "--patch-stopped") options.patchStopped = true;
     else if (argument === "--help" || argument === "-h") options.help = true;
     else throw new Error(`Unknown option ${argument}. Try --help.`);
   }
@@ -816,6 +818,7 @@ function securityEngine(routeId, parameters = {}) {
     }
     case "detectionStatus": return securityDetectionStatus(now, computedAt);
     case "detectionEvents": return securityDetectionEvents(parameters, now);
+    case "remediationOverview": return demoPatchingOverview(Date.now());
     default: return null;
   }
 }
@@ -1076,6 +1079,199 @@ function securityVulnerabilities(parameters, items, computedAt) {
       && (!parameters.kev || String(finding.kev) === parameters.kev)
       && (!parameters.fix || finding.fixState === parameters.fix));
   return { items: all.slice(offset, offset + limit), total: all.length, limit, offset, exposureStatus: "ok", findingsStale: false, kevStale: false, epssStale: false, threatDataStale: false };
+}
+
+// ------------------------------------------------------------ patching --
+//
+// A stand-in for the engine's patching (engine PR #44): the overview Helmsman
+// reads with the read token, and the patch routes it calls with the patch
+// key. Jobs step forward one state per job read, so the demo can watch a
+// patch run. Machine names are placeholders.
+
+const PATCH_STATES = ["confirmed", "snapshotting", "upgrading", "verifying", "done"];
+const PATCH_MINUTES = 15;
+const patching = { stopped: false, jobs: new Map(), patched: new Map(), sequence: 0 };
+
+function setPatchStopped(value = true) {
+  patching.stopped = Boolean(value);
+}
+
+function resetPatching(stopped = false) {
+  patching.stopped = stopped;
+  patching.jobs.clear();
+  patching.patched.clear();
+  patching.sequence = 0;
+}
+
+const DEMO_PATCH_MACHINES = Object.freeze([
+  { vmid: 110, machine: "media-server", source: "wazuh", tier: "Fix now", count: 14, security: 4 },
+  { vmid: 152, machine: "file-sync", source: "wazuh", tier: "Fix this week", count: 6, security: 2 },
+  { vmid: 104, machine: "db-host", source: "apt", tier: "From apt", count: 3, security: 0 },
+  { vmid: 102, machine: "dns-filter", source: "apt", tier: "From apt", count: 2, security: 0, nothing: "Only held packages have updates." }
+]);
+
+function demoPatchJobs() {
+  return [...patching.jobs.values()];
+}
+
+function demoRunningJob() {
+  return demoPatchJobs().find((job) => job.outcome === null && job.state !== "previewed") || null;
+}
+
+function demoPatchingOverview(now) {
+  const running = demoRunningJob();
+  const waiting = DEMO_PATCH_MACHINES
+    .filter((machine) => !patching.patched.has(machine.vmid))
+    .map((machine) => ({
+      vmid: machine.vmid,
+      machine: machine.machine,
+      source: machine.source,
+      tier: machine.tier,
+      apt: { count: machine.count, security: machine.security, checkedAt: now - 2 * 3_600_000, listsAt: now - 2 * 3_600_000, listsOld: false },
+      justPatchedAt: null,
+      nothingToPatch: Boolean(machine.nothing),
+      nothingReason: machine.nothing ?? null
+    }));
+  const recent = [
+    ...demoPatchJobs().filter((job) => job.confirmedAt !== null).map((job) => ({
+      id: job.id, vmid: job.vmid, machine: job.machine, outcome: job.outcome, state: job.state,
+      createdAt: job.createdAt, confirmedAt: job.confirmedAt, endedAt: job.endedAt, packageCount: job.count, origin: "helmsman"
+    })).reverse(),
+    { id: "0000000000a1", vmid: 120, machine: "home-hub", outcome: "rolled_back", state: "verifying", createdAt: now - 3 * 3_600_000, confirmedAt: now - 3 * 3_600_000 + 60_000, endedAt: now - 2 * 3_600_000, packageCount: 6, origin: "admin" },
+    { id: "0000000000a2", vmid: 105, machine: "web-proxy", outcome: "done", state: "done", createdAt: now - 26 * 3_600_000, confirmedAt: now - 26 * 3_600_000 + 60_000, endedAt: now - 25 * 3_600_000, packageCount: 3, origin: "helmsman" }
+  ].slice(0, 10);
+  const actionable = waiting.filter((row) => !row.nothingToPatch);
+  const fixNow = actionable.filter((row) => row.tier === "Fix now").length;
+  const needsYou = [];
+  if (patching.stopped) needsYou.push({ kind: "stop", text: "Emergency stop is on", detail: "Set on the engine. Only the admin page can turn it off." });
+  if (running) needsYou.push({ kind: "running", text: `Patching ${running.machine}` });
+  needsYou.push({ kind: "failed", vmid: 120, text: "Patch failed on home-hub, rolled back", at: now - 2 * 3_600_000 });
+  if (actionable.length) needsYou.push({ kind: "waiting", text: `${actionable.length} ${actionable.length === 1 ? "machine has" : "machines have"} updates waiting${fixNow ? ` (${fixNow} Fix now)` : ""}`, count: actionable.length, fixNow });
+  return {
+    needsYou,
+    enabled: true,
+    stop: { any: patching.stopped, engine: patching.stopped, norco: false },
+    running: running ? { id: running.id, vmid: running.vmid, machine: running.machine, state: running.state } : null,
+    waiting,
+    noResults: [],
+    wazuhTrouble: null,
+    aptCheck: { enabled: true, running: false, lastAt: now - 2 * 3_600_000, failing: 0, runnerTooOld: false },
+    recent,
+    patchFromHelmsman: true,
+    adminUrl: "https://security.helmsman-demo.test"
+  };
+}
+
+function demoPatchRefusal(error, reason) {
+  const failure = new SecurityError(409, "PATCH_REFUSED", reason);
+  failure.refusal = { error, reason };
+  return failure;
+}
+
+function demoJobSummary(job) {
+  return {
+    id: job.id, vmid: job.vmid, machine: job.machine, state: job.state, outcome: job.outcome,
+    createdAt: job.createdAt, confirmedAt: job.confirmedAt, endedAt: job.endedAt, interrupted: false,
+    packageCount: job.count, mayReboot: true, origin: "helmsman"
+  };
+}
+
+function demoPreviewView(job, machine) {
+  const update = [
+    { pkg: "openssl", from: "3.0.15-1~deb12u1", to: "3.0.17-1~deb12u2", origin: "Debian-Security" },
+    { pkg: "libssl3", from: "3.0.15-1~deb12u1", to: "3.0.17-1~deb12u2", origin: "Debian-Security" },
+    { pkg: "libc6", from: "2.36-9+deb12u9", to: "2.36-9+deb12u10", origin: "Debian" },
+    { pkg: "curl", from: "7.88.1-10+deb12u8", to: "7.88.1-10+deb12u12", origin: "Debian-Security" },
+    { pkg: "tzdata", from: "2024b-0+deb12u1", to: "2025b-0+deb12u1", origin: "Debian" },
+    { pkg: "systemd", from: "252.33-1~deb12u1", to: "252.38-1~deb12u1", origin: "Debian" }
+  ].concat(Array.from({ length: Math.max(0, machine.count - 6) }, (_, index) => ({ pkg: `libdemo${index + 1}`, from: "1.0-1", to: "1.0-2", origin: "Debian" })))
+    .slice(0, machine.count);
+  return {
+    machine: machine.machine, vmid: machine.vmid, type: "lxc", tier: machine.tier, address: null,
+    ok: true,
+    preflight: [
+      { step: 1, label: "Emergency stop is off", state: "ok", reason: null },
+      { step: 3, label: "The machine is running and not busy", state: "ok", reason: null },
+      { step: 6, label: "The machine is on both allow lists", state: "ok", reason: null },
+      { step: 7, label: "A clean snapshot can be taken", state: "ok", reason: null }
+    ],
+    offerRemovePrevious: false,
+    snapshotOk: true,
+    jobId: job.id,
+    hash: job.hash,
+    createdAt: job.createdAt,
+    expiresAt: job.createdAt + PATCH_MINUTES * 60_000,
+    count: update.length,
+    packages: { update, newInstall: [], remove: [], keptBack: ["wazuh-agent"], foreign: [] },
+    mayReboot: true,
+    dependsOn: null,
+    unreachableWarning: null,
+    unreachableBecause: [],
+    noRestartContainers: [],
+    noRestartContainersKnown: true,
+    rollbackWarning: "If this is rolled back, anything this machine saved since the patch started is lost."
+  };
+}
+
+function demoPatch(action, input, now) {
+  if (action === "preview") {
+    if (patching.stopped) throw demoPatchRefusal("stopped", "The emergency stop is on, so nothing can be patched.");
+    if (demoRunningJob()) throw demoPatchRefusal("busy", "A patch is already running.");
+    const machine = DEMO_PATCH_MACHINES.find((entry) => entry.vmid === input.vmid);
+    if (!machine) throw demoPatchRefusal("not_allowed", "This machine is not in the list of machines to patch.");
+    if (machine.nothing) throw demoPatchRefusal("nothing_to_patch", machine.nothing);
+    patching.sequence += 1;
+    const id = createHash("sha256").update(`demo-job-${patching.sequence}`).digest("hex").slice(0, 12);
+    const job = { id, vmid: machine.vmid, machine: machine.machine, state: "previewed", outcome: null, createdAt: now, confirmedAt: null, endedAt: null, count: machine.count, hash: createHash("sha256").update(`demo-list-${id}`).digest("hex") };
+    patching.jobs.set(id, job);
+    return { job: demoJobSummary(job), view: demoPreviewView(job, machine) };
+  }
+  const job = patching.jobs.get(input.jobId);
+  if (action === "stop") {
+    patching.stopped = true;
+    return { stop: { engine: true, norco: false, any: true } };
+  }
+  if (!job) throw demoPatchRefusal("not_found", "No such preview.");
+  if (action === "confirm") {
+    if (job.state !== "previewed" || job.outcome !== null) throw demoPatchRefusal("bad_state", "That can't be done to this job now.");
+    if (now > job.createdAt + PATCH_MINUTES * 60_000) throw demoPatchRefusal("expired", "This preview is too old. Make a new one.");
+    if (input.hash !== job.hash) throw demoPatchRefusal("hash", "The list of updates is not the one that was previewed. Make a new preview.");
+    if (patching.stopped) throw demoPatchRefusal("stopped", "The emergency stop is on, so nothing can be patched.");
+    job.state = "confirmed";
+    job.confirmedAt = now;
+    return { job: demoJobSummary(job) };
+  }
+  if (action === "cancel") {
+    if (job.state !== "previewed" || job.outcome !== null) throw demoPatchRefusal("bad_state", "That can't be done to this job now.");
+    job.outcome = "cancelled";
+    job.endedAt = now;
+    return { job: demoJobSummary(job) };
+  }
+  // job: one step forward per read while it runs.
+  if (job.outcome === null && job.state !== "previewed") {
+    const next = PATCH_STATES[PATCH_STATES.indexOf(job.state) + 1];
+    if (next) job.state = next;
+    if (job.state === "done") {
+      job.outcome = "done";
+      job.endedAt = now;
+      patching.patched.set(job.vmid, now);
+    }
+  }
+  const running = job.outcome === null && job.state !== "previewed"
+    ? { id: job.id, vmid: job.vmid, machine: job.machine, state: job.state, confirmedAt: job.confirmedAt, steps: [], healthUntil: null, healthLeftMs: null }
+    : null;
+  return { job: demoJobSummary(job), running };
+}
+
+async function dispatchSecurityPatch({ action, input, patchKey }) {
+  const request = authorizePatchAction(action, input);
+  if (securityDown) {
+    throw Object.assign(new Error("The demo security engine is not answering."), { status: 502, code: "UNREACHABLE" });
+  }
+  if (!Buffer.isBuffer(patchKey) && typeof patchKey !== "string") {
+    throw new SecurityError(502, "PATCH_KEY_REFUSED", "The security engine refused the saved patch key.");
+  }
+  return normalizePatchResponse(request.action, demoPatch(request.action, request.body ?? input, Date.now()));
 }
 
 async function dispatchSecurity({ routeId, parameters }) {
@@ -1398,6 +1594,11 @@ async function configure(context) {
     certificateFingerprint: DEMO_SECURITY_PIN,
     credentials: { token: "hs_demo_read_only_token" }
   }, owner), "Adding the security engine");
+  const securityEngine = await expectOk(apiRequest(context, "/api/v2/infrastructure/services", "GET", undefined, owner), "Listing services");
+  const engineId = securityEngine.json?.services?.find((service) => service.type === "security")?.id;
+  await expectOk(apiRequest(context, `/api/v2/infrastructure/services/${engineId}/patch-key`, "PUT", {
+    patchKey: "hs_demo_patch_key"
+  }, owner), "Saving the demo patch key");
 
   const manual = await expectOk(apiRequest(context, "/api/v2/manual", "GET", undefined, owner), "Reading the manual");
   await expectOk(apiRequest(context, "/api/v2/manual", "PUT", {
@@ -1485,7 +1686,8 @@ async function takeSecurityDown(broker) {
     ["unknowns", { page: "1", pageSize: "200" }],
     ["incidents", { state: "open", page: "1", pageSize: "200" }],
     ["detectionStatus", {}],
-    ["detectionEvents", { days: "7", page: "1", pageSize: "200" }]
+    ["detectionEvents", { days: "7", page: "1", pageSize: "200" }],
+    ["remediationOverview", {}]
   ];
   for (const [routeId, parameters] of reads) {
     const result = await broker.controlPlane.readSecurityRoute(routeId, parameters);
@@ -1505,6 +1707,7 @@ export async function startDemo(options = {}) {
   setSecurityStale(options.staleSecurity === true);
   setSecurityDown(false);
   setEdgeUnknown(options.edgeUnknown === true);
+  resetPatching(options.patchStopped === true);
   let dataDir;
   let temporary = false;
   if (options.data) {
@@ -1524,6 +1727,7 @@ export async function startDemo(options = {}) {
     dispatchProxmox,
     dispatchPortainer,
     dispatchSecurity,
+    dispatchSecurityPatch,
     dispatchAgent,
     ...(options.monitorIntervalMs ? { monitorIntervalMs: options.monitorIntervalMs } : {}),
     // With the engine down, every read goes to it, so the last good data is
@@ -1571,6 +1775,7 @@ export async function startDemo(options = {}) {
     stallDownload,
     setSecurityStale,
     setSecurityDown,
+    setPatchStopped,
     failIndexer,
     recoverIndexer,
     demoIndexerSecret: DEMO_INDEXER_SECRET,
@@ -1585,7 +1790,7 @@ async function main() {
   (await import("../server/diagnostics.mjs")).installOutputCapture();
   if (options.help) {
     process.stdout.write([
-      "Usage: npm run demo -- [--port 4180] [--data DIR] [--outage] [--stale-security] [--security-down] [--edge-unknown]",
+      "Usage: npm run demo -- [--port 4180] [--data DIR] [--outage] [--stale-security] [--security-down] [--edge-unknown] [--patch-stopped]",
       "",
       "Runs Helmsman against built-in fake services on http://127.0.0.1:PORT.",
       `Sign in with ${DEMO_USERNAME} / ${DEMO_PASSWORD}.`,
@@ -1596,6 +1801,7 @@ async function main() {
       "  so the Security page shows its last good data under the outage banner.",
       "--edge-unknown makes the demo engine lose CrowdSec and its Wazuh alert reader,",
       "  so the edge card shows stored history and its out-of-date notes.",
+      "--patch-stopped starts with the emergency stop on, so Patching shows its red banner.",
       ""
     ].join("\n"));
     return;
