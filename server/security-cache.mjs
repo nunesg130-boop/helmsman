@@ -120,7 +120,7 @@ export function createSecurityCache({
     if (typeof key !== "string" || key.length === 0) throw new TypeError("A security cache key is required.");
     if (typeof loader !== "function") throw new TypeError("A security cache loader is required.");
     const cached = lookup(key);
-    if (cached && now() - cached.fetchedAt < ttlMs) {
+    if (cached && cached.expired !== true && now() - cached.fetchedAt < ttlMs) {
       touch(key);
       return Promise.resolve(success(cached));
     }
@@ -131,5 +131,12 @@ export function createSecurityCache({
     return promise;
   }
 
-  return { get };
+  // Makes the next get() read the engine again while keeping the entry as
+  // the last good copy (a patch action just changed what the engine knows).
+  function expire(key) {
+    const entry = lookup(key);
+    if (entry) entry.expired = true;
+  }
+
+  return { get, expire };
 }
