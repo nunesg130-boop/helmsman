@@ -962,9 +962,16 @@ export function createSecurityController(deps) {
   async function loadPatching() {
     const result = await read(SECURITY_PATCHING_PATH);
     state.patching.response = keepLast(result, state.patching.response);
-    // A patch started elsewhere (the admin page) is followed too.
-    const running = engineOf(state.patching.response)?.running;
-    if (!state.patching.job && running && typeof running.id === "string" && JOB_ID.test(running.id)) {
+    const engine = engineOf(state.patching.response);
+    const running = engine?.running;
+    const followed = state.patching.job?.job;
+    // A finished job's line stays only until the overview lists it.
+    if (followed?.outcome && list(engine?.recent).some((job) => job?.id === followed.id)) {
+      state.patching.job = null;
+    }
+    // A patch the engine says is running (perhaps started on the admin page)
+    // replaces whatever job this page was following.
+    if (running && typeof running.id === "string" && JOB_ID.test(running.id) && state.patching.job?.job?.id !== running.id) {
       state.patching.job = { job: { id: running.id, vmid: running.vmid, machine: running.machine, state: running.state, outcome: null }, running: null, error: null };
     }
     if (state.patching.job && !state.patching.job.job?.outcome) startJobPolling();

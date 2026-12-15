@@ -1343,3 +1343,46 @@ test("a job read that reports an ended job refreshes the patching overview", asy
     await stop(context);
   }
 });
+
+test("a network policy change keeps the patch key", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    const policy = await request(context.port, "/api/v2/config", {
+      method: "PUT",
+      ...authentication,
+      body: { allowedCidrs: ["10.0.0.0/8", "192.168.0.0/16"], allowPublicHttps: false }
+    });
+    assert.equal(policy.status, 200, JSON.stringify(policy.json));
+    const { service } = await engineMetadata(context, authentication, engine.id);
+    assert.notEqual(service.targetRevision, engine.targetRevision);
+    assert.equal(service.patchKeyConfigured, true);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("following a job records one event when it ends, not one per read", async () => {
+  const recorded = [];
+  let reads = 0;
+  const context = await start({
+    eventJournal: { query: () => [], record: (event) => { recorded.push(event); } },
+    patch: (input) => {
+      if (input.action !== "job") return { job: { id: "dddddddddddd" } };
+      reads += 1;
+      if (reads === 3) throw new SecurityError(502, "UNREACHABLE", "The security engine could not be reached.");
+      return { job: { id: "dddddddddddd", state: reads >= 5 ? "done" : "upgrading", outcome: reads >= 5 ? "done" : null }, running: null };
+    }
+  });
+  try {
+    const { authentication } = await engineWithKey(context);
+    for (let index = 0; index < 5; index += 1) await get(context, authentication, "/api/v2/security/patch/job/dddddddddddd");
+    const jobEvents = recorded.filter((event) => event.event === "security_patch" && event.operation === "job");
+    assert.equal(jobEvents.length, 1, JSON.stringify(jobEvents));
+    assert.equal(jobEvents[0].outcome, "succeeded");
+  } finally {
+    await stop(context);
+  }
+});

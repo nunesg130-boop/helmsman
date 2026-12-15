@@ -2695,6 +2695,13 @@ export async function createControlPlane(options) {
               ? credentialStore.replaceServiceCredentials(nextNamespace, serviceCredentials)
               : undefined
           ));
+          // The engine's address and pin are unchanged here, so its patch
+          // key moves with the token.
+          if (previous.type === "security" && credentialStore.hasCredential(previousNamespace, SECURITY_PATCH_KEY_FIELD)) {
+            await credentialStore.useCredential(previousNamespace, SECURITY_PATCH_KEY_FIELD, (patchKey) => (
+              credentialStore.setCredential(nextNamespace, SECURITY_PATCH_KEY_FIELD, Buffer.from(patchKey))
+            ));
+          }
           staged.push({ previousNamespace, nextNamespace });
         }
 
@@ -4639,6 +4646,9 @@ export async function createControlPlane(options) {
         executeSecurityPatch({ service, target, targetResolution, patchKey, action, input: Object.freeze(input) })
       ));
     } catch (error) {
+      // Following a job is a read every few seconds; its failures show on
+      // the page and would only crowd the log.
+      if (isJob) throwSecurityPatchError(error);
       recordEvent({
         level: "warn",
         category: "connector",
@@ -4655,14 +4665,17 @@ export async function createControlPlane(options) {
       const overview = authorizeSecurityRoute("remediationOverview", "GET", {});
       securityCache.expire(`${service.id}:${service.targetRevision}:${overview.routeId}:${overview.path}`);
     }
-    recordEvent({
-      level: "info",
-      category: "connector",
-      event: "security_patch",
-      outcome: "succeeded",
-      service: "security",
-      operation: action
-    });
+    // A followed job is logged once: on the read that reports its end.
+    if (!isJob || typeof result?.job?.outcome === "string") {
+      recordEvent({
+        level: "info",
+        category: "connector",
+        event: "security_patch",
+        outcome: "succeeded",
+        service: "security",
+        operation: action
+      });
+    }
     sendJson(response, 200, { ok: true, ...result });
   }
 

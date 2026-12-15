@@ -501,3 +501,73 @@ test("opening the preview and starting a patch scroll back to the top", async ()
   assert.equal(scrolls, 2);
   env.controller.unmount();
 });
+
+test("preview shows every engine warning: foreign packages, unknown containers, unreachable causes", () => {
+  const html = preview({
+    packages: { update: [{ pkg: "openssl", from: "1", to: "2", origin: "Debian" }], newInstall: [], remove: [], keptBack: [], foreign: ["docker-ce", "tailscale"] },
+    noRestartContainersKnown: false,
+    unreachableWarning: "Some things will be unreachable while it restarts.",
+    unreachableBecause: ["Pi-hole: devices lose DNS", "helmsec, the engine itself"]
+  });
+  assert.match(html, /From outside Debian or Ubuntu: docker-ce, tailscale/);
+  assert.match(html, /Unknown/);
+  assert.match(html, /Couldn't tell which containers won't restart by themselves/);
+  assert.match(html, /Pi-hole: devices lose DNS/);
+  assert.match(html, /helmsec, the engine itself/);
+  const known = preview({ noRestartContainersKnown: true });
+  assert.doesNotMatch(known, /Couldn't tell which containers/);
+  const missing = preview({ noRestartContainersKnown: null });
+  assert.match(missing, /Couldn't tell which containers/);
+});
+
+test("a finished job line gives way to a newer patch started elsewhere, and clears once listed", async () => {
+  let engine = quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 1), recent: [] });
+  const { api } = patchingApi(() => response(engine), {
+    "/api/v2/security/patch/preview": () => ({ ok: true, job: jobFixture(), view: previewFixture() }),
+    "/api/v2/security/patch/confirm": () => ({ ok: true, job: jobFixture({ state: "confirmed", confirmedAt: now }) }),
+    "/api/v2/security/patch/job/dddddddddddd": () => ({ ok: true, job: jobFixture({ state: "done", outcome: "done", confirmedAt: now, endedAt: now }), running: null }),
+    "/api/v2/security/patch/job/eeeeeeeeeeee": () => ({ ok: true, job: jobFixture({ id: "eeeeeeeeeeee", vmid: 152, machine: "opencloud", state: "snapshotting", confirmedAt: now }), running: null })
+  });
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-preview", vmid: "110" });
+  await flush();
+  env.click({ securityAction: "patch-confirm", jobId: "dddddddddddd", hash: "a".repeat(64) });
+  await flush();
+  env.runTimers(3000);
+  await flush();
+  assert.match(env.root.markup, /Patched/);
+  // A second patch starts on the admin page.
+  engine = { ...engine, running: { id: "eeeeeeeeeeee", vmid: 152, machine: "opencloud", state: "upgrading" } };
+  env.runTimers(60_000);
+  await flush();
+  assert.match(env.root.markup, /opencloud/);
+  assert.match(env.root.markup, /Updating|Taking snapshot/);
+  assert.doesNotMatch(env.root.markup, /Patched/);
+  env.controller.unmount();
+});
+
+test("a finished job line clears once the overview lists it", async () => {
+  let engine = quietOverviewFixture({ recent: [] });
+  const { api } = patchingApi(() => response(engine), {
+    "/api/v2/security/patch/preview": () => ({ ok: true, job: jobFixture(), view: previewFixture() }),
+    "/api/v2/security/patch/confirm": () => ({ ok: true, job: jobFixture({ state: "confirmed", confirmedAt: now }) }),
+    "/api/v2/security/patch/job/": () => ({ ok: true, job: jobFixture({ state: "done", outcome: "done", confirmedAt: now, endedAt: now }), running: null })
+  });
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-preview", vmid: "110" });
+  await flush();
+  env.click({ securityAction: "patch-confirm", jobId: "dddddddddddd", hash: "a".repeat(64) });
+  await flush();
+  env.runTimers(3000);
+  await flush();
+  assert.match(env.root.markup, /data-calm-row="job"/);
+  engine = { ...engine, recent: [{ id: "dddddddddddd", vmid: 110, machine: "jellyfin", outcome: "done", state: "done", createdAt: now, confirmedAt: now, endedAt: now, packageCount: 14, origin: "helmsman" }] };
+  env.runTimers(60_000);
+  await flush();
+  assert.doesNotMatch(env.root.markup, /data-calm-row="job"/);
+  env.controller.unmount();
+});

@@ -387,10 +387,17 @@ function packageRows(view, expanded) {
 function warningRows(view) {
   const rows = [];
   if (view.mayReboot === true) rows.push(calmLine({ word: "Restart", tone: "warn", text: "May restart this machine" }));
-  if (typeof view.unreachableWarning === "string" && view.unreachableWarning) rows.push(calmLine({ word: "Offline", tone: "warn", text: view.unreachableWarning }));
+  if (typeof view.unreachableWarning === "string" && view.unreachableWarning) {
+    const because = list(view.unreachableBecause).filter((reason) => typeof reason === "string" && reason);
+    rows.push(calmLine({ word: "Offline", tone: "warn", text: view.unreachableWarning, aside: because.join(" · ") }));
+  }
+  const foreign = list(view.packages?.foreign).filter((pkg) => typeof pkg === "string" && pkg);
+  if (foreign.length) rows.push(calmLine({ word: "Outside", tone: "warn", text: `From outside Debian or Ubuntu: ${foreign.join(", ")}` }));
   if (typeof view.dependsOn === "string" && view.dependsOn) rows.push(calmLine({ word: "Depends", tone: "warn", text: `Other things rely on this machine: ${view.dependsOn}` }));
   const containers = list(view.noRestartContainers);
   if (containers.length) rows.push(calmLine({ word: "Containers", tone: "warn", text: `These won't restart by themselves: ${containers.join(", ")}` }));
+  // Not knowing is not the same as none: say so.
+  if (view.noRestartContainersKnown !== true) rows.push(calmLine({ word: "Unknown", tone: "warn", text: "Couldn't tell which containers won't restart by themselves" }));
   return rows.length ? `<section class="calm-card" aria-label="Before you patch">${rows.join("")}</section>` : "";
 }
 
