@@ -23,19 +23,30 @@ and patch from Helmsman, within limits they have already weighed and accepted.
    - The header holds an **Emergency stop** button (owner + patch key only). It is
      hidden while a stop is already on.
    - `wazuhTrouble` shows as one yellow line that opens to its `lines` and `steps`.
-   - The running job, if any. It is one line, polled through `GET job/<id>` every
-     few seconds while it runs.
+   - The running job, if any. It is one line with a step word (Taking snapshot,
+     Updating, Restarting, Checking), polled through `GET job/<id>` every few seconds
+     while it runs. The job's `reason` is dropped by Helmsman (it can hold runner
+     output); a "Needs you" outcome links to the admin page for the detail.
    - **Waiting**: one row per machine from `waiting`, showing the machine name and
      vmid, one short line (tier word, then the apt counts), and a **Preview** button.
      `nothingToPatch` rows show `nothingReason` and no button.
-   - One shared card of folding rows: Recent patches (`recent`, with "from Helmsman"
-     shown on `origin: "helmsman"`), Didn't report (`noResults`), Daily apt check
+   - One shared card of folding rows: Recent patches (`recent`: confirmed jobs only and
+     no `reason`, so Helmsman words each outcome: done → Patched, rolled_back → Rolled
+     back, failed_needs_you → Needs you, cancelled → Cancelled, expired → Expired; "from
+     Helmsman" on `origin: "helmsman"`), Didn't report (`noResults`), Daily apt check
      (`aptCheck`), and Settings and snapshots, which links to `adminUrl`. A row gets
      colour only when it needs something (for example "1 needs a look").
 3. **Preview sheet.** Preview calls `POST preview {vmid}` and opens a sheet with the
-   package list (the first few, then "+ N more" folded), the checks (folded, with a
-   word summary), the engine's rollback sentence, and a countdown to `expiresAt`.
-   - **Patch now** exists only in this sheet. It sends `confirm {jobId, hash}`.
+   package list (the first few, then "+ N more" folded; new installs, removals and
+   kept-back packages each as their own line), the checks (folded, with a word
+   summary), every warning the engine gives (may restart; `unreachableWarning`, since
+   Helmsman itself may go down while it runs; `dependsOn`; containers that won't
+   restart by themselves), the engine's `rollbackWarning`, and a countdown to
+   `expiresAt`.
+   - **Patch now** exists only in this sheet, only when `view.ok` is true. It sends
+     `confirm {jobId, hash}`. When `ok` is false, the sheet shows the failed checks
+     and Cancel preview; `offerRemovePrevious` shows an admin-page link (removing
+     snapshots is admin-only).
    - **Cancel preview** sends `cancel {jobId}`.
    - Every refusal shows the engine's `reason` sentence as is.
 4. **Security Overview line.** One line in the top summary card, like the incidents
