@@ -22,7 +22,8 @@ export const SECURITY_ROUTE_IDS = Object.freeze([
   "incidents",
   "incident",
   "detectionStatus",
-  "detectionEvents"
+  "detectionEvents",
+  "remediationOverview"
 ]);
 
 export const SECURITY_RESPONSE_LIMITS = Object.freeze({
@@ -65,7 +66,8 @@ const FIXED_PATHS = Object.freeze({
   images: "/api/v1/images",
   incidents: "/api/v1/incidents",
   detectionStatus: "/api/v1/detection/status",
-  detectionEvents: "/api/v1/detection/events"
+  detectionEvents: "/api/v1/detection/events",
+  remediationOverview: "/api/v1/remediation/overview"
 });
 const PLAN_ITEM_ID = /^[0-9a-f]{16}$/u;
 // The engine mints incident ids with randomUUID(): lower-case only.
@@ -241,6 +243,8 @@ const REDACTED = "redacted"; // free-text error that may quote a URL or key
 // A shell command shown to copy and run as root: kept whole or dropped (null),
 // never cut, since a shortened command pasted as root could do something else.
 const COMMAND = "command";
+// true, false or the engine's literal "unknown"; anything else is null.
+const TRI = "tri";
 const arrayOf = (item) => ({ array: item });
 const objectOf = (fields) => ({ fields });
 
@@ -255,6 +259,7 @@ function normalizeValue(value, schema) {
   if (schema === STRING) return typeof value === "string" ? cappedString(value) : null;
   if (schema === NUMBER) return typeof value === "number" && Number.isFinite(value) ? value : null;
   if (schema === BOOLEAN) return typeof value === "boolean" ? value : null;
+  if (schema === TRI) return typeof value === "boolean" || value === "unknown" ? value : null;
   if (schema === SCALAR) {
     if (typeof value === "string") return cappedString(value);
     if (typeof value === "number") return Number.isFinite(value) ? value : null;
@@ -644,6 +649,41 @@ const RESPONSE_SCHEMAS = Object.freeze({
     routerVpn: objectOf({ state: STRING, reason: REDACTED }),
     notify: objectOf({ homeAssistant: NOTIFY_CHANNEL, discord: NOTIFY_CHANNEL }),
     edge: EDGE
+  }),
+  // Patching as Helmsman shows it (engine PR #44). `recent` has no `reason` on
+  // purpose: it can carry runner output.
+  remediationOverview: objectOf({
+    needsYou: arrayOf(objectOf({ kind: STRING, text: STRING, detail: STRING, vmid: NUMBER, at: NUMBER, count: NUMBER, fixNow: NUMBER })),
+    enabled: BOOLEAN,
+    stop: objectOf({ any: BOOLEAN, engine: BOOLEAN, norco: TRI }),
+    running: objectOf({ id: STRING, vmid: NUMBER, machine: STRING, state: STRING }),
+    waiting: arrayOf(objectOf({
+      vmid: NUMBER,
+      machine: STRING,
+      source: STRING,
+      tier: STRING,
+      apt: objectOf({ count: NUMBER, security: NUMBER, checkedAt: NUMBER, listsAt: NUMBER, listsOld: BOOLEAN }),
+      justPatchedAt: NUMBER,
+      nothingToPatch: BOOLEAN,
+      nothingReason: STRING
+    })),
+    noResults: arrayOf(objectOf({ vmid: NUMBER, machine: STRING })),
+    wazuhTrouble: objectOf({ title: STRING, lines: arrayOf(STRING), steps: arrayOf(STRING) }),
+    aptCheck: objectOf({ enabled: BOOLEAN, running: BOOLEAN, lastAt: NUMBER, failing: NUMBER, runnerTooOld: BOOLEAN }),
+    recent: arrayOf(objectOf({
+      id: STRING,
+      vmid: NUMBER,
+      machine: STRING,
+      outcome: STRING,
+      state: STRING,
+      createdAt: NUMBER,
+      confirmedAt: NUMBER,
+      endedAt: NUMBER,
+      packageCount: NUMBER,
+      origin: STRING
+    })),
+    patchFromHelmsman: BOOLEAN,
+    adminUrl: STRING
   }),
   detectionEvents: objectOf({
     items: arrayOf(objectOf({

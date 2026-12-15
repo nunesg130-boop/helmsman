@@ -4288,6 +4288,7 @@ export async function createControlPlane(options) {
   function securityBrowserRoute(pathname) {
     if (pathname === "/api/v2/security/plan") return { routeId: "plan", pathParameters: {} };
     if (pathname === "/api/v2/security/holds") return { routeId: "holds", pathParameters: {} };
+    if (pathname === "/api/v2/security/patching") return { routeId: "remediationOverview", pathParameters: {} };
     if (pathname === "/api/v2/security/incidents") return { routeId: "incidents", pathParameters: {} };
     const incident = pathname.match(/^\/api\/v2\/security\/incidents\/([^/]+)$/u);
     if (incident) return { routeId: "incident", pathParameters: { id: incident[1] } };
@@ -4376,11 +4377,13 @@ export async function createControlPlane(options) {
   // failure; see createSecurityCache.
   function loadSecurityRoute(state, service, authorized, parameters) {
     const key = `${service.id}:${service.targetRevision}:${authorized.routeId}:${authorized.path}`;
-    // The plan, holds, detection status and the open-incident list are kept
-    // apart from browsing so the Security tab and Helmy always have a last
-    // good copy; other incident pages and details are ordinary entries.
+    // The plan, holds, detection status, the patching overview and the
+    // open-incident list are kept apart from browsing so the Security tab,
+    // the Overview digest and Helmy always have a last good copy; other
+    // incident pages and details are ordinary entries.
     const pinned = authorized.routeId === "plan"
       || authorized.routeId === "holds"
+      || authorized.routeId === "remediationOverview"
       || authorized.routeId === "detectionStatus"
       || (authorized.routeId === "incidents" && authorized.path === SECURITY_OPEN_INCIDENTS_ENGINE_PATH);
     return securityCache.get(key, async () => {

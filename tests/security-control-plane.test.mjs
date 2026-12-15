@@ -941,3 +941,63 @@ test("an upstream 404 for an incident detail comes back as UPSTREAM_ERROR with u
     await stop(context);
   }
 });
+
+test("GET /api/v2/security/patching returns the engine's patching overview through the cache", async () => {
+  const overview = { needsYou: [], enabled: true, patchFromHelmsman: false };
+  const context = await start({ read: () => overview });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const first = await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    assert.equal(first.json.available, true);
+    assert.deepEqual(first.json.engine, overview);
+    await get(context, authentication, "/api/v2/security/patching");
+    assert.deepEqual(context.reads.map(({ routeId, parameters }) => [routeId, parameters]), [["remediationOverview", {}]]);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("the patching overview is owner-only and GET-only", async () => {
+  const context = await start({ read: () => ({ needsYou: [] }) });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const anonymous = await request(context.port, "/api/v2/security/patching", { origin: context.origin });
+    assert.equal(anonymous.status, 401);
+    const post = await request(context.port, "/api/v2/security/patching", { method: "POST", ...authentication, body: {} });
+    assert.equal(post.status, 405);
+    const query = await get(context, authentication, "/api/v2/security/patching?vmid=1");
+    assert.equal(query.status, 400);
+    assert.equal(context.reads.length, 0);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("the patching overview stays cached past browsing eviction", async () => {
+  let reachable = true;
+  const context = await start({
+    securityCacheTtlMs: 0,
+    read: (input) => {
+      if (!reachable) throw new SecurityError(502, "UNREACHABLE", "The security engine could not be reached.");
+      return { route: input.routeId };
+    }
+  });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const good = await get(context, authentication, "/api/v2/security/patching");
+    for (let index = 0; index < 270; index += 1) {
+      const id = `0a1b2c3d-4e5f-4a6b-8c7d-${String(index).padStart(12, "0")}`;
+      await get(context, authentication, `/api/v2/security/incidents/${id}`);
+    }
+    reachable = false;
+    const stale = await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(stale.json.available, false);
+    assert.deepEqual(stale.json.engine, good.json.engine);
+  } finally {
+    await stop(context);
+  }
+});
