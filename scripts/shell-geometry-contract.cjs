@@ -104,6 +104,19 @@ function instrumentedShell(root, fixture = homeFixture()) {
   return html;
 }
 
+// Collapse or expand the sidebar and wait for its column animation to end.
+// Reading the position twice and calling it done when the two readings match
+// races a slow runner: the animation may not have moved yet.
+async function setSidebarCollapsed(page, collapsed) {
+  await page.evaluate(async (value) => {
+    const app = document.querySelector("#app");
+    app.classList.toggle("is-sidebar-collapsed", value);
+    getComputedStyle(app).gridTemplateColumns;
+    await Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {})));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, collapsed);
+}
+
 function near(actual, expected, message, tolerance = 1) {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: expected ${expected}, received ${actual}`);
 }
@@ -328,12 +341,7 @@ async function readHomeGeometry(page) {
           assert.equal(geometry.toggle.hit, true, `${viewport.width}px ${variant.label} sidebar toggle must remain clickable outside the sidebar`);
           assert.ok(geometry.toggle.right <= geometry.topLevelBlocks[0].left || geometry.toggle.bottom <= geometry.topLevelBlocks[0].top || geometry.toggle.top >= geometry.topLevelBlocks[0].bottom, `${viewport.width}px ${variant.label} sidebar toggle must not overlap the first content panel`);
 
-          await page.evaluate(() => document.querySelector("#app").classList.add("is-sidebar-collapsed"));
-          // The sidebar animates its width; measure once the main column stops moving.
-          await page.waitForFunction(() => new Promise((resolve) => {
-            const left = document.querySelector(".main-content").getBoundingClientRect().left;
-            setTimeout(() => resolve(document.querySelector(".main-content").getBoundingClientRect().left === left), 120);
-          }), null, { timeout: 5_000 });
+          await setSidebarCollapsed(page, true);
           const collapsed = await readHomeGeometry(page);
           assert.ok(collapsed.documentWidth <= collapsed.viewport + 1, `${viewport.width}px ${variant.label} collapsed shell must not overflow horizontally`);
           near(collapsed.main.left, 68, `${viewport.width}px ${variant.label} collapsed main-column offset`);
@@ -374,10 +382,7 @@ async function readHomeGeometry(page) {
       await page.setContent(downloadHtml, { waitUntil: "load" });
 
       for (const collapsed of [false, true]) {
-        await page.evaluate((value) => {
-          document.querySelector("#app").classList.toggle("is-sidebar-collapsed", value);
-        }, collapsed);
-        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await setSidebarCollapsed(page, collapsed);
         const geometry = await page.evaluate(() => {
           const rect = (selector) => {
             const value = document.querySelector(selector).getBoundingClientRect();
@@ -435,10 +440,7 @@ async function readHomeGeometry(page) {
       await page.setContent(requestHtml, { waitUntil: "load" });
 
       for (const collapsed of [false, true]) {
-        await page.evaluate((value) => {
-          document.querySelector("#app").classList.toggle("is-sidebar-collapsed", value);
-        }, collapsed);
-        await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await setSidebarCollapsed(page, collapsed);
         const geometry = await page.evaluate(() => {
           const rect = (selector) => {
             const value = document.querySelector(selector).getBoundingClientRect();

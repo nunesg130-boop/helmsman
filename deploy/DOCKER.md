@@ -1,4 +1,4 @@
-# Helmsman Docker deployment — v1.25.1
+# Helmsman Docker deployment — v1.25.2
 
 > [!WARNING]
 > Back up the `/data` volume before every update, run only the newest published
@@ -31,7 +31,7 @@ authoritative.
 
 ## 1. Prepare
 
-The GitHub Release for `v1.25.1` publishes three deployment assets:
+The GitHub Release for `v1.25.2` publishes three deployment assets:
 
 - `compose.yaml` — the pull-only production service definition pinned to the released multi-architecture image digest;
 - `container.env.example` — the same digest-pinned image reference plus non-secret bind-address and port settings;
@@ -50,9 +50,9 @@ Download and verify the public release assets on Linux:
 ```sh
 sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0755 /opt/helmsman
 cd /opt/helmsman
-curl -fLO https://github.com/nunesg130-boop/helmsman/releases/download/v1.25.1/compose.yaml
-curl -fLO https://github.com/nunesg130-boop/helmsman/releases/download/v1.25.1/container.env.example
-curl -fLO https://github.com/nunesg130-boop/helmsman/releases/download/v1.25.1/SHA256SUMS
+curl -fLO https://github.com/nunesg130-boop/helmsman/releases/download/v1.25.2/compose.yaml
+curl -fLO https://github.com/nunesg130-boop/helmsman/releases/download/v1.25.2/container.env.example
+curl -fLO https://github.com/nunesg130-boop/helmsman/releases/download/v1.25.2/SHA256SUMS
 sha256sum --strict --check SHA256SUMS
 ```
 
@@ -463,6 +463,17 @@ The Authentik example removes `JFC_SESSION` and known legacy upstream session co
 
 ## Update an existing Helmsman installation
 
+**Releasing from Linux.** `scripts/release-helmsman.sh` is the Linux twin of
+`Release-Helmsman.ps1`, for releasing from the Docker host itself:
+
+1. It checks the GitHub CLI login. If you aren't signed in, it shows a one-time code for github.com/login/device.
+2. It reads the version from main and waits for main's build.
+3. It asks you to type `PUBLISH <version>`.
+4. It tags main.
+5. It waits for the release build, then checks the release files' SHA-256 values and the pinned image.
+
+It changes nothing on the server. Run `--help` for its options.
+
 Keep the existing `/opt/helmsman` directory and Compose file stack so the
 installation continues to use the same `helmsman-data` volume. The guarded
 publisher downloads the release assets on the Windows publishing computer,
@@ -510,9 +521,9 @@ not only the image line:
 ```sh
 set -euo pipefail
 cd /opt/helmsman
-cp -- compose.yaml.before-1.25.1 compose.yaml
-if [ -f .env.before-1.25.1 ]; then
-  cp -- .env.before-1.25.1 .env
+cp -- compose.yaml.before-1.25.2 compose.yaml
+if [ -f .env.before-1.25.2 ]; then
+  cp -- .env.before-1.25.2 .env
   helmsman_env_file=.env
 else
   rm -f -- .env
@@ -663,7 +674,7 @@ exactly `compose.yaml`, `container.env.example`, and `SHA256SUMS`. It downloads
 those assets into a new `helmsman-<version>-deployment-assets` directory beside
 the source folder, verifies both checksums, rejects placeholders, and requires
 the two configuration files to contain the same expected digest-pinned image.
-For v1.25.1, the workflow publishes Linux AMD64 and ARM64 images under the
+For v1.25.2, the workflow publishes Linux AMD64 and ARM64 images under the
 version, `latest`, and full-commit tags.
 
 The publisher deliberately does not execute candidate source while maintainer
@@ -684,7 +695,7 @@ The complete recovery and manual command sequence is in [GITHUB.md](../GITHUB.md
 After a successful release, verify that:
 
 - `ghcr.io/nunesg130-boop/helmsman:<version>` contains Linux AMD64 and ARM64 manifests;
-- the GitHub Release is stable for v1.25.1;
+- the GitHub Release is stable for v1.25.2;
 - `compose.yaml`, `container.env.example`, and `SHA256SUMS` are attached;
 - both downloaded deployment files contain the same
   `ghcr.io/nunesg130-boop/helmsman@sha256:...` manifest reference and no source
