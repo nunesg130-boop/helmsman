@@ -246,7 +246,11 @@ export function patchProgress(running, now = Date.now(), receivedAt = null) {
   if (running.state === "handed_to_norco") return { single: "norco is patching it." };
   const steps = list(running.steps);
   const startOf = (state) => steps.find((step) => step?.state === state) ?? null;
-  const cur = Math.max(0, PROGRESS_STEPS.findIndex(([state]) => state === running.state));
+  // "done" without an outcome yet is the last step (the engine is wrapping up),
+  // never the first; any other unknown state starts at the beginning.
+  const cur = running.state === "done"
+    ? PROGRESS_STEPS.length - 1
+    : Math.max(0, PROGRESS_STEPS.findIndex(([state]) => state === running.state));
   const rows = PROGRESS_STEPS.map(([state, label], i) => {
     const finished = i < cur ? securityTime(startOf(PROGRESS_STEPS[i + 1][0])?.at) : null;
     const note = typeof startOf(state)?.note === "string" ? startOf(state).note : null;

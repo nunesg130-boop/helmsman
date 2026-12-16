@@ -680,3 +680,13 @@ test("following a running patch shows its steps with the current one spinning", 
   assert.match(env.root.markup, /1:30 left/);
   env.controller.unmount();
 });
+
+test("a job that has reached done but has no outcome yet sits on the last step, not the first", () => {
+  const job = { job: jobFixture({ state: "done", confirmedAt: now - 600_000 }), running: { id: "dddddddddddd", vmid: 110, machine: "jellyfin", state: "done", steps: [
+    { state: "snapshotting", at: now - 600_000 }, { state: "upgrading", at: now - 540_000 }, { state: "rebooting", at: now - 300_000 }, { state: "verifying", at: now - 240_000 }
+  ] }, error: null };
+  const html = page(quietOverviewFixture(), {}, { job });
+  const bar = html.match(/<div class="calm-bar" aria-hidden="true">([\s\S]*?)<\/div>/);
+  assert.deepEqual([...bar[1].matchAll(/calm-seg is-(\w+)/g)].map((m) => m[1]), ["done", "done", "done", "done", "now"]);
+  assert.match(html, /Step 5 of 5: done, or rolled back/);
+});
