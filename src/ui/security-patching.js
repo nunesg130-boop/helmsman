@@ -347,6 +347,7 @@ export function renderSecurityPatching({ response = null, job = null, expanded =
     ${outageBanner(response, null, now)}
     ${stopBanner(engine.stop, engine.adminUrl, stopDetail)}
     ${error ? `<p class="calm-error" role="alert">${escapeHtml(error)}</p>` : ""}
+    ${busy === "preview" ? `<p class="calm-muted" role="status">Making the preview. This can take a minute or two.</p>` : ""}
     ${wazuhLine(engine, expanded)}
     ${jobLine || failed ? `<section class="calm-card" aria-label="Now">${jobLine}${failed}</section>` : ""}
     ${waitingCard}

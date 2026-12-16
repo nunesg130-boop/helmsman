@@ -25,6 +25,16 @@ import { authorizePatchAction, normalizePatchResponse, patchRefusal } from "./se
 // through), no redirects, no compression, and a body of at most 1 MiB.
 
 const TIMEOUT_MS = 10_000;
+// Patch actions wait longer than reads: a preview has norco refresh apt on
+// the machine and simulate the upgrade (the engine allows its runner up to
+// 22 minutes), so it routinely takes far more than 10 seconds.
+export const PATCH_TIMEOUT_MS = Object.freeze({
+  preview: 5 * 60_000,
+  confirm: 60_000,
+  cancel: 60_000,
+  stop: 60_000,
+  job: TIMEOUT_MS
+});
 const BEARER_TOKEN = /^[A-Za-z0-9\-._~+/]+=*$/u;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/u;
 const MAXIMUM_TOKEN_BYTES = 4096;
@@ -116,14 +126,15 @@ async function pinnedJsonRequest({
   path,
   body = null,
   authorization: authorize,
-  refusals = false
+  refusals = false,
+  timeoutMs = TIMEOUT_MS
 }) {
   const { target: resolved, pinned } = resolvedTarget(target, targetResolution);
   const pin = normalizedFingerprint(fingerprint);
   if (!pin) {
     throw transportFailure("PIN_NOT_CONFIGURED", "The security engine needs a SHA-256 certificate fingerprint to pin.");
   }
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(timeoutMs);
   const requestSignal = signal ? anySignal([timeout, signal]) : timeout;
 
   const verifiedSocket = await openPinnedSocket({
@@ -189,7 +200,7 @@ async function pinnedJsonRequest({
     const upstream = https.request(requestOptions, (response) => {
       const status = Number(response.statusCode || 502);
       if (status < 200 || status >= 300) {
-        if (refusals && status >= 400 && status < 500) {
+        if (refusals && status >= 400 && status < 600) {
           readJson(response, MAXIMUM_REFUSAL_BYTES, (json, bytes) => {
             settled = true;
             resolve({ status, bytes: json, discard: json ? null : bytes });
@@ -321,11 +332,18 @@ export async function performSecurityPatchRequest({
     path: request.path,
     body: request.body,
     authorization: () => patchKeyHeader(patchKey),
-    refusals: true
+    refusals: true,
+    timeoutMs: PATCH_TIMEOUT_MS[request.action]
   });
   if (status >= 200 && status < 300) return normalizePatchResponse(action, payload);
   if (status === 401) {
     throw transportFailure("PATCH_KEY_REFUSED", "The security engine refused the saved patch key.", status);
+  }
+  // A 5xx is the engine's own refusal only when it says so in its own words
+  // ({error, reason}: norco couldn't make the preview); anything else is an
+  // engine fault.
+  if (status >= 500 && !(payload && typeof payload.error === "string" && typeof payload.reason === "string")) {
+    throw transportFailure("UPSTREAM_ERROR", `The security engine answered with HTTP ${status}.`, status);
   }
   const refusal = patchRefusal(payload);
   if (status === 404 && (refusal.error === null || payload?.error === "not found")) {

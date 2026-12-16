@@ -3,7 +3,7 @@ import { once } from "node:events";
 import https from "node:https";
 import test from "node:test";
 
-import { performSecurityPatchRequest, performSecurityUpstreamRequest } from "../server/security-transport.mjs";
+import { PATCH_TIMEOUT_MS, performSecurityPatchRequest, performSecurityUpstreamRequest } from "../server/security-transport.mjs";
 import { createSelfSignedTlsFixture } from "./helpers/self-signed-tls.mjs";
 
 const TOKEN = "engine_read_token.0123456789";
@@ -402,4 +402,33 @@ test("an invalid patch action fails before any connection", async (t) => {
   await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution, { action: "settings" })), (error) => error?.code === "INVALID_PATCH_ACTION");
   await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution, { patchKey: Buffer.from("has space") })), (error) => error?.code === "PATCH_KEY_REFUSED" || error?.code === "UNAUTHORIZED");
   assert.equal(fixture.requests.length, 0);
+});
+
+test("a preview may take minutes: patch actions get their own longer wait", () => {
+  assert.ok(PATCH_TIMEOUT_MS.preview >= 5 * 60_000, "a preview runs apt on the machine and can take minutes");
+  assert.ok(PATCH_TIMEOUT_MS.confirm >= 30_000);
+  assert.equal(PATCH_TIMEOUT_MS.job, 10_000, "following a job stays a quick read");
+});
+
+test("a preview the engine answers after 11 s still succeeds", { timeout: 60_000 }, async (t) => {
+  const fixture = await fixtureServer((_request, response) => setTimeout(() => json(response, 200, { job: { id: "dddddddddddd" }, view: { ok: true } }), 11_000));
+  t.after(fixture.close);
+  const body = await performSecurityPatchRequest(patchOptions(fixture.resolution));
+  assert.equal(body.view.ok, true);
+});
+
+test("the engine's 502 with its own sentence is passed on as a refusal", async (t) => {
+  const fixture = await fixtureServer((_request, response) => json(response, 502, { error: "unreachable", reason: "Couldn't reach norco." }));
+  t.after(fixture.close);
+  await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution)), (error) => {
+    assert.equal(error.code, "PATCH_REFUSED");
+    assert.equal(error.refusal.reason, "Couldn't reach norco.");
+    return true;
+  });
+});
+
+test("a 5xx without the engine's own JSON is still an engine error", async (t) => {
+  const fixture = await fixtureServer((_request, response) => { response.writeHead(500, { "content-type": "text/plain" }); response.end("boom"); });
+  t.after(fixture.close);
+  await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution)), (error) => error.code === "UPSTREAM_ERROR");
 });
