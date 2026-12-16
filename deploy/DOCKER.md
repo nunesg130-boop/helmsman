@@ -463,6 +463,18 @@ The Authentik example removes `JFC_SESSION` and known legacy upstream session co
 
 ## Update an existing Helmsman installation
 
+**Releasing from Linux.** `scripts/release-helmsman.sh` does the publisher's
+release part from a Linux shell such as the Docker host itself:
+
+1. It signs in to GitHub with a one-time code in a browser, and signs out again afterwards.
+2. It checks that main's build passed.
+3. It asks you to type `PUBLISH`.
+4. It tags the version on main. A wrong, unreleased tag of the same version is replaced.
+5. It waits for the image build, then checks the release files' SHA-256 values and the pinned image.
+6. It offers to run `docker compose pull` and `up -d`.
+
+`--dry-run` runs every check and tags nothing.
+
 Keep the existing `/opt/helmsman` directory and Compose file stack so the
 installation continues to use the same `helmsman-data` volume. The guarded
 publisher downloads the release assets on the Windows publishing computer,
