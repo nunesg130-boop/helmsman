@@ -571,3 +571,10 @@ test("a finished job line clears once the overview lists it", async () => {
   assert.doesNotMatch(env.root.markup, /data-calm-row="job"/);
   env.controller.unmount();
 });
+
+test("while a preview is being made the page says so, so it isn't tapped again", () => {
+  const html = page(quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 2) }), {}, { busy: "preview" });
+  assert.match(html, /Making the preview\. This can take a minute or two\./);
+  assert.match(html, /role="status"/);
+  assert.doesNotMatch(page(quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 2) })), /Making the preview/);
+});

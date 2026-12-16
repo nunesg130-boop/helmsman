@@ -1935,7 +1935,7 @@ test("security_status with an id gives that item's findings", async (t) => {
       lastGoodAt: START,
       engine: {
         item: { id: SEC_ID_A, tier: 1, effort: "quick", action: "Update nginx", why: "Actively exploited", kevCves: ["CVE-2024-0001"], target: { assetName: "proxy" } },
-        findings: { items: [{ cve: "CVE-2024-0001", pkg: { name: "nginx", version: "1.25.0" }, fixState: "fixed" }], total: 1 }
+        findings: { items: [{ cve: "CVE-2024-0001", pkg: { name: "nginx", version: "1.25.1" }, fixState: "fixed" }], total: 1 }
       }
     };
   };
@@ -1943,7 +1943,7 @@ test("security_status with an id gives that item's findings", async (t) => {
   const text = lastToolResult(context);
   assert.match(text, /Actively exploited/u);
   assert.match(text, /CVE-2024-0001/u);
-  assert.match(text, /CVE-2024-0001 nginx 1\.25\.0 \(fixed\)/u);
+  assert.match(text, /CVE-2024-0001 nginx 1\.25\.1 \(fixed\)/u);
 });
 
 test("security_status says so when the engine isn't reporting", async (t) => {
