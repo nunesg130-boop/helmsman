@@ -1,168 +1,243 @@
 #!/usr/bin/env bash
-# Release Helmsman from a Linux shell (for example the Jellyfin VM), the way
-# the Windows publisher does: tag the version that is on main, let GitHub
-# build and publish the image, and check the release before anything pulls it.
+# Tags and publishes a Helmsman release whose code is already merged on main.
 #
-#   release-helmsman            check, ask for PUBLISH, tag, wait, verify
-#   release-helmsman --dry-run  every check, but tag nothing
+# The Linux twin of Release-Helmsman.ps1, for running on the Docker host (for
+# example the Jellyfin VM) when no Windows PC is at hand. It:
 #
-# Signing in uses a one-time code in a browser (github.com/login/device); no
-# token is typed or stored past the run: a sign-in made here is signed out at
-# the end. Needs git and gh (apt-get install -y git gh).
+#   1. checks Git, GitHub CLI and the nunesg130-boop login;
+#   2. reads the version from main's package.json and checks that the tag
+#      and release don't exist yet;
+#   3. waits for the Container workflow on that exact main commit to pass;
+#   4. asks you to type PUBLISH <version>;
+#   5. creates and pushes the annotated v<version> tag on that commit;
+#   6. waits for the tag workflow that builds the AMD64/ARM64 images and
+#      creates the GitHub Release;
+#   7. downloads compose.yaml, container.env.example and SHA256SUMS,
+#      verifies the checksums and the digest-pinned image, and prints the
+#      server commands.
+#
+# Nothing is tagged or pushed before the typed confirmation, and nothing is
+# tagged if the main workflow did not pass. It changes nothing on this
+# server; updating Helmsman stays your own pull and up -d.
+#
+#   release-helmsman.sh
+#   release-helmsman.sh --version 1.25.2 --output-path /root/helmsman-releases
+#
+# Options: --version X, --repository-path DIR, --output-path DIR,
+#          --workflow-timeout-minutes N
 set -euo pipefail
 
-REPO="nunesg130-boop/helmsman"
-LOGIN="nunesg130-boop"
+REPOSITORY="nunesg130-boop/helmsman"
+EXPECTED_LOGIN="nunesg130-boop"
+CLONE_URL="https://github.com/nunesg130-boop/helmsman.git"
 WORKFLOW="container.yml"
-HELMSMAN_DIR="${HELMSMAN_DIR:-/opt/helmsman}"
-DRY_RUN=false
-[ "${1:-}" = "--dry-run" ] && DRY_RUN=true
 
-say() { printf '\n\033[36m=> %s\033[0m\n' "$*"; }
-note() { printf '   %s\n' "$*"; }
-die() { printf '\n\033[31mStopped: %s\033[0m\n' "$*" >&2; exit 1; }
+VERSION=""
+REPOSITORY_PATH="$HOME/helmsman-release-tags"
+OUTPUT_PATH="$HOME/helmsman-releases"
+WORKFLOW_TIMEOUT_MINUTES=60
 
-command -v git >/dev/null 2>&1 || die "git is missing. Install it: apt-get install -y git"
-command -v gh >/dev/null 2>&1 || die "GitHub CLI is missing. Install it: apt-get install -y gh"
+write_step() { printf '\n\033[36m=> %s\033[0m\n' "$1"; }
+stop_release() { printf '\n\033[31mRelease stopped: %s\033[0m\n' "$1" >&2; exit 1; }
 
-work="$(mktemp -d /tmp/helmsman-release.XXXXXX)"
-signed_in_here=false
-cleanup() {
-  rm -rf -- "$work"
-  if [ "$signed_in_here" = true ]; then
-    gh auth logout --hostname github.com >/dev/null 2>&1 || true
-    note "Signed this machine out of GitHub again."
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) VERSION="${2:-}"; shift 2 ;;
+    --repository-path) REPOSITORY_PATH="${2:-}"; shift 2 ;;
+    --output-path) OUTPUT_PATH="${2:-}"; shift 2 ;;
+    --workflow-timeout-minutes) WORKFLOW_TIMEOUT_MINUTES="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) stop_release "unknown option '$1'. Run with --help to see the options." ;;
+  esac
+done
+[[ "$WORKFLOW_TIMEOUT_MINUTES" =~ ^[1-9][0-9]*$ ]] || stop_release "--workflow-timeout-minutes must be a whole number of minutes."
+
+# Runs a command; stops the release with its output if it fails.
+run() {
+  local output
+  if ! output="$("$@" 2>&1)"; then
+    stop_release "'$*' failed:
+$output"
   fi
+  printf '%s' "$output"
 }
-trap cleanup EXIT
 
-# ------------------------------------------------------------------ sign in --
-say "Signing in to GitHub"
-if [ -z "${GH_TOKEN:-}" ] && ! gh auth status --hostname github.com >/dev/null 2>&1; then
-  note "A code appears below. Press Enter, then open github.com/login/device"
-  note "in Safari, type the code and approve. Come back here afterwards."
-  BROWSER=true gh auth login --hostname github.com --git-protocol https --web \
-    || die "GitHub sign-in didn't finish. Nothing was changed."
-  signed_in_here=true
+wait_workflow() {
+  local branch="$1" commit="$2" label="$3"
+  local deadline=$(( $(date +%s) + WORKFLOW_TIMEOUT_MINUTES * 60 ))
+  local last_status="" line status conclusion url shown
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if line="$(gh run list --repo "$REPOSITORY" --workflow "$WORKFLOW" --event push \
+        --branch "$branch" --commit "$commit" --limit 5 \
+        --json databaseId,status,conclusion,url \
+        --jq 'if length > 0 then .[0] | "\(.status)\t\(.conclusion)\t\(.url)" else "" end' 2>/dev/null)"; then
+      if [ -n "$line" ]; then
+        IFS=$'\t' read -r status conclusion url <<< "$line"
+        shown="$(printf '%s %s' "$status" "$conclusion" | sed 's/[[:space:]]*$//')"
+        if [ "$shown" != "$last_status" ]; then
+          printf '   %s: %s  %s\n' "$label" "$shown" "$url"
+          last_status="$shown"
+        fi
+        if [ "$status" = "completed" ]; then
+          [ "$conclusion" = "success" ] && return 0
+          stop_release "the $label workflow finished with '$conclusion'. Open $url to see why."
+        fi
+      elif [ "$last_status" != "waiting" ]; then
+        printf '   %s: waiting for the workflow to start...\n' "$label"
+        last_status="waiting"
+      fi
+    fi
+    sleep 20
+  done
+  stop_release "the $label workflow did not finish within $WORKFLOW_TIMEOUT_MINUTES minutes. Check GitHub Actions, then run this script again."
+}
+
+# ---------------------------------------------------------------- tools --
+
+write_step "Checking Git and GitHub CLI"
+for tool in git gh sha256sum; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    case "$tool" in
+      gh) stop_release "GitHub CLI (gh) is not installed. Install it with: apt-get install -y gh" ;;
+      *) stop_release "$tool is not installed. Install it with: apt-get install -y $tool" ;;
+    esac
+  fi
+done
+for name in GH_TOKEN GITHUB_TOKEN GH_HOST GH_CONFIG_DIR; do
+  if [ -n "${!name+x}" ]; then
+    stop_release "remove the $name environment variable first (unset $name); this script only uses your normal gh login."
+  fi
+done
+if ! login="$(gh api user --jq .login 2>/dev/null)"; then
+  echo "   Not signed in to GitHub CLI. Starting sign-in..."
+  echo "   Copy the one-time code shown below, press Enter, then open"
+  echo "   https://github.com/login/device in a browser (Safari works) and enter it."
+  BROWSER=true gh auth login --hostname github.com --git-protocol https --web --scopes repo,workflow \
+    || stop_release "GitHub sign-in did not finish. Nothing was tagged or pushed."
+  login="$(run gh api user --jq .login)"
 fi
-who="$(gh api user --jq .login)"
-[ "$who" = "$LOGIN" ] || die "Signed in as $who, not $LOGIN. Nothing was changed."
-gh auth setup-git --hostname github.com >/dev/null 2>&1 || true
-note "Signed in as $who."
+[ "$login" = "$EXPECTED_LOGIN" ] || stop_release "GitHub CLI is signed in as '$login', not $EXPECTED_LOGIN."
+run gh auth setup-git --hostname github.com >/dev/null
+echo "   Signed in as $EXPECTED_LOGIN."
 
-# ------------------------------------------------------------- what's on main --
-say "Reading main"
-main_sha="$(gh api "repos/$REPO/commits/main" --jq .sha)"
-title="$(gh api "repos/$REPO/commits/$main_sha" --jq '.commit.message | split("\n")[0]')"
-version="$(gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/package.json?ref=$main_sha" \
-  | grep -m1 '"version"' | sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || die "main's package.json version isn't readable ($version)."
-tag="v$version"
-note "Version: $version"
-note "Commit:  ${main_sha:0:7}  $title"
+# ---------------------------------------------------------------- clone --
 
-# ------------------------------------------------------------------ checks --
-say "Checking that $tag can be released"
-if gh api "repos/$REPO/releases/tags/$tag" >/dev/null 2>&1; then
-  die "$tag is already released. Bump the version in a pull request first."
+write_step "Fetching main"
+if [ ! -d "$REPOSITORY_PATH/.git" ]; then
+  [ -e "$REPOSITORY_PATH" ] && stop_release "$REPOSITORY_PATH exists but is not a Git clone. Choose another --repository-path."
+  run git clone --filter=blob:none --no-checkout "$CLONE_URL" "$REPOSITORY_PATH" >/dev/null
+fi
+origin="$(run git -C "$REPOSITORY_PATH" remote get-url origin)"
+if [ "$origin" != "$CLONE_URL" ] && [ "$origin" != "https://github.com/nunesg130-boop/helmsman" ]; then
+  stop_release "$REPOSITORY_PATH points at $origin, not $CLONE_URL."
+fi
+run git -C "$REPOSITORY_PATH" fetch --quiet --tags origin '+refs/heads/main:refs/remotes/origin/main' >/dev/null
+commit="$(run git -C "$REPOSITORY_PATH" rev-parse refs/remotes/origin/main)"
+subject="$(run git -C "$REPOSITORY_PATH" log -1 --format=%s "$commit")"
+
+package="$(run git -C "$REPOSITORY_PATH" show "${commit}:package.json")"
+main_version="$(printf '%s\n' "$package" | sed -n -E 's/^  "version"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' | head -1)"
+if ! [[ "$main_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+  stop_release "main's package.json version '$main_version' is not valid SemVer."
+fi
+if [ -n "$VERSION" ] && [ "$VERSION" != "$main_version" ]; then
+  stop_release "main's package.json says $main_version, not $VERSION. Merge the version bump first."
+fi
+VERSION="$main_version"
+TAG="v$VERSION"
+echo "   main is at ${commit:0:12} ($subject), version $VERSION."
+
+expected_image="ghcr.io/OWNER/REPOSITORY:$VERSION"
+compose="$(run git -C "$REPOSITORY_PATH" show "${commit}:compose.yaml")"
+env_example="$(run git -C "$REPOSITORY_PATH" show "${commit}:container.env.example")"
+[[ "$compose" == *'${HELMSMAN_IMAGE:-'"$expected_image"'}'* ]] || stop_release "compose.yaml on main does not use $expected_image."
+[[ "$env_example" == *"HELMSMAN_IMAGE=$expected_image"* ]] || stop_release "container.env.example on main does not use $expected_image."
+
+write_step "Checking that $TAG is new"
+remote_tag="$(run git -C "$REPOSITORY_PATH" ls-remote --tags origin "refs/tags/$TAG")"
+release_exists=false
+gh release view "$TAG" --repo "$REPOSITORY" --json tagName >/dev/null 2>&1 && release_exists=true
+resume=false
+if [ -n "$remote_tag" ]; then
+  tagged_commit="$(run git -C "$REPOSITORY_PATH" rev-parse "refs/tags/$TAG^{commit}")"
+  [ "$tagged_commit" = "$commit" ] || stop_release "$TAG already exists on a different commit. Bump the version for a new release."
+  if [ "$release_exists" = true ]; then echo "   $TAG is already released; downloading its assets."
+  else echo "   $TAG was already pushed for this commit; resuming at the tag workflow."; fi
+  resume=true
+elif [ "$release_exists" = true ]; then
+  stop_release "a GitHub Release named $TAG exists without its tag. Repair it on GitHub first."
+else
+  echo "   $TAG does not exist yet."
 fi
 
-existing_tag_sha=""
-if gh api "repos/$REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
-  object_type="$(gh api "repos/$REPO/git/ref/tags/$tag" --jq .object.type)"
-  object_sha="$(gh api "repos/$REPO/git/ref/tags/$tag" --jq .object.sha)"
-  if [ "$object_type" = "tag" ]; then
-    existing_tag_sha="$(gh api "repos/$REPO/git/tags/$object_sha" --jq .object.sha)"
+if [ "$resume" = false ]; then
+  write_step "Waiting for the main workflow on this commit"
+  wait_workflow main "$commit" main
+
+  echo ""
+  printf '\033[33mReady to publish Helmsman %s from main at %s:\033[0m\n' "$VERSION" "${commit:0:12}"
+  echo "   $subject"
+  echo "   This builds and publishes the container images and the GitHub Release."
+  echo "   Published version tags and images are permanent."
+  read -r -p "Type PUBLISH $VERSION to continue: " answer
+  [ "$answer" = "PUBLISH $VERSION" ] || stop_release "not confirmed. Nothing was tagged or pushed."
+
+  write_step "Tagging $TAG"
+  if git -C "$REPOSITORY_PATH" rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null 2>&1; then
+    local_commit="$(run git -C "$REPOSITORY_PATH" rev-parse "refs/tags/$TAG^{commit}")"
+    [ "$local_commit" = "$commit" ] || stop_release "a local tag $TAG points at another commit in $REPOSITORY_PATH. Delete it there (git -C $REPOSITORY_PATH tag -d $TAG) and run again."
   else
-    existing_tag_sha="$object_sha"
+    if [ -z "$(git -C "$REPOSITORY_PATH" config user.name || true)" ]; then
+      run git -C "$REPOSITORY_PATH" config user.name "$EXPECTED_LOGIN" >/dev/null
+    fi
+    if [ -z "$(git -C "$REPOSITORY_PATH" config user.email || true)" ]; then
+      id="$(run gh api user --jq .id)"
+      run git -C "$REPOSITORY_PATH" config user.email "$id+$EXPECTED_LOGIN@users.noreply.github.com" >/dev/null
+    fi
+    run git -C "$REPOSITORY_PATH" tag -a "$TAG" "$commit" -m "Helmsman $TAG" >/dev/null
   fi
-fi
-stale_tag=false
-if [ -n "$existing_tag_sha" ] && [ "$existing_tag_sha" != "$main_sha" ]; then
-  stale_tag=true
-  note "A $tag tag already exists, but on ${existing_tag_sha:0:7}, not main's ${main_sha:0:7}."
-  note "No release was published from it, so it's safe to replace."
-elif [ -n "$existing_tag_sha" ]; then
-  note "$tag is already tagged on main; the build will be followed, not started again."
+  run git -C "$REPOSITORY_PATH" push origin "refs/tags/$TAG" >/dev/null
+  echo "   Pushed $TAG."
 fi
 
-# Main's own build must have passed before a tag is put on it.
-for attempt in $(seq 1 60); do
-  run="$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$main_sha&branch=main&per_page=1" \
-    --jq '.workflow_runs[0] | "\(.status) \(.conclusion // "none")"' 2>/dev/null || true)"
-  case "$run" in
-    "completed success") note "main's build passed."; break ;;
-    completed*) die "main's build didn't pass ($run). Fix main before releasing." ;;
-    "") die "main's build for ${main_sha:0:7} wasn't found." ;;
-    *) [ "$attempt" = 1 ] && note "main's build is still running; waiting for it..."; sleep 20 ;;
-  esac
-  [ "$attempt" = 60 ] && die "main's build is taking longer than 20 minutes. Try again later."
+if [ "$release_exists" = false ]; then
+  write_step "Waiting for the release workflow (builds AMD64 and ARM64 images; usually 10-20 minutes)"
+  wait_workflow "$TAG" "$commit" "$TAG"
+fi
+
+# --------------------------------------------------------------- assets --
+
+write_step "Downloading and verifying the release assets"
+assets="$OUTPUT_PATH/helmsman-$VERSION-deployment-assets"
+[ -e "$assets" ] && assets="$assets-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$assets"
+run gh release download "$TAG" --repo "$REPOSITORY" --dir "$assets" \
+  --pattern compose.yaml --pattern container.env.example --pattern SHA256SUMS >/dev/null
+
+for file in compose.yaml container.env.example; do
+  line="$(grep -E "^[a-f0-9]{64}[[:space:]]+\*?${file//./\\.}\$" "$assets/SHA256SUMS" | head -1 || true)"
+  [ -n "$line" ] || stop_release "SHA256SUMS has no entry for $file."
+  expected="${line%%[[:space:]]*}"
+  actual="$(sha256sum "$assets/$file" | cut -d' ' -f1)"
+  [ "$actual" = "$expected" ] || stop_release "$file does not match SHA256SUMS."
 done
+image="$(grep -E '^HELMSMAN_IMAGE=ghcr\.io/nunesg130-boop/helmsman(:[0-9A-Za-z.+-]+)?@sha256:[a-f0-9]{64}[[:space:]]*$' "$assets/container.env.example" \
+  | head -1 | sed -E 's/^HELMSMAN_IMAGE=//; s/[[:space:]]+$//' || true)"
+[ -n "$image" ] || stop_release "container.env.example does not contain a digest-pinned Helmsman image."
+grep -qF "$image" "$assets/compose.yaml" || stop_release "compose.yaml and container.env.example name different images."
+echo "   Checksums verified."
 
-if [ "$DRY_RUN" = true ]; then
-  say "Dry run: every check passed. Nothing was tagged."
-  exit 0
-fi
-
-# --------------------------------------------------------------- confirm --
-printf '\n   Release \033[1m%s\033[0m from %s (%s)?\n' "$tag" "${main_sha:0:7}" "$title"
-[ "$stale_tag" = true ] && printf '   This also deletes the wrong %s tag on %s.\n' "$tag" "${existing_tag_sha:0:7}"
-read -r -p "   Type PUBLISH to go on: " answer
-[ "$answer" = "PUBLISH" ] || die "Not confirmed. Nothing was changed."
-
-# ------------------------------------------------------------------- tag --
-if [ "$existing_tag_sha" != "$main_sha" ]; then
-  say "Tagging $tag"
-  git clone --quiet --depth 1 --branch main "https://github.com/$REPO.git" "$work/repo"
-  head_sha="$(git -C "$work/repo" rev-parse HEAD)"
-  [ "$head_sha" = "$main_sha" ] || die "main moved while checking (now ${head_sha:0:7}). Run again."
-  if [ "$stale_tag" = true ]; then
-    git -C "$work/repo" push --quiet origin --delete "refs/tags/$tag"
-    note "Deleted the wrong $tag tag."
-  fi
-  git -C "$work/repo" -c user.name="$LOGIN" -c user.email="$LOGIN@users.noreply.github.com" \
-    tag -a "$tag" -m "Helmsman $tag" "$main_sha"
-  git -C "$work/repo" push --quiet origin "refs/tags/$tag"
-  note "Pushed $tag. GitHub is building the image now."
-fi
-
-# ----------------------------------------------------------- wait for build --
-say "Waiting for GitHub to build and publish $tag (usually 3 to 5 minutes)"
-result=""
-for attempt in $(seq 1 120); do
-  run="$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?branch=$tag&per_page=5" \
-    --jq "[.workflow_runs[] | select(.head_sha == \"$main_sha\")][0] | \"\(.status) \(.conclusion // \"none\") \(.html_url)\"" 2>/dev/null || true)"
-  case "$run" in
-    "completed success"*) result=ok; break ;;
-    completed*) die "The $tag build failed: ${run##* }" ;;
-  esac
-  [ $((attempt % 3)) = 0 ] && note "still building... (${attempt}0 s)"
-  sleep 10
-done
-[ "$result" = ok ] || die "The build is taking longer than 20 minutes. Check GitHub Actions."
-
-# ---------------------------------------------------------- verify release --
-say "Checking the published release"
-mkdir -p "$work/release"
-for name in compose.yaml container.env.example SHA256SUMS; do
-  id="$(gh api "repos/$REPO/releases/tags/$tag" --jq ".assets[] | select(.name == \"$name\") | .id")"
-  [ -n "$id" ] || die "The release is missing $name."
-  gh api -H 'Accept: application/octet-stream' "repos/$REPO/releases/assets/$id" > "$work/release/$name"
-done
-( cd "$work/release" && sha256sum --strict --check --quiet SHA256SUMS ) || die "The release files don't match their checksums."
-image="$(sed -n 's/^HELMSMAN_IMAGE=//p' "$work/release/container.env.example" | tail -1)"
-[[ "$image" =~ ^ghcr\.io/nunesg130-boop/helmsman@sha256:[0-9a-f]{64}$ ]] || die "The release doesn't name a pinned image."
-previous="$(gh api "repos/$REPO/releases?per_page=5" --jq "[.[] | select(.tag_name != \"$tag\")][0].tag_name" 2>/dev/null || true)"
-note "Files match their checksums."
-note "Image: $image"
-
-say "$tag is released"
-note "Update Helmsman:  cd $HELMSMAN_DIR && docker compose pull && docker compose up -d"
-[ -n "$previous" ] && note "Roll back:        set the image to ghcr.io/nunesg130-boop/helmsman:${previous#v}, then pull and up -d"
-
-if [ -f "$HELMSMAN_DIR/compose.yaml" ]; then
-  read -r -p "   Pull and restart Helmsman here now? [y/N] " update
-  if [ "$update" = "y" ] || [ "$update" = "Y" ]; then
-    ( cd "$HELMSMAN_DIR" && docker compose pull && docker compose up -d && docker compose ps )
-  fi
-fi
+echo ""
+printf '\033[32mHelmsman %s is published.\033[0m\n' "$VERSION"
+echo "Assets: $assets"
+echo ""
+printf '\033[33mOn the server, in the folder with Helmsman'"'"'s compose.yaml:\033[0m\n'
+echo "  1. Back up /data (stop Helmsman, tar the volume)."
+echo "  2. Set this line in .env:"
+echo "       HELMSMAN_IMAGE=$image"
+echo "  3. Run:"
+echo "       docker compose pull"
+echo "       docker compose up -d"
+echo "       docker compose logs --tail=50 helmsman"
+echo ""
+echo "Rollback: restore the /data backup and set HELMSMAN_IMAGE back to the previous version."
