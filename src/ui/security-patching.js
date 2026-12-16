@@ -180,11 +180,26 @@ function aptLine(row) {
   return `${tier} · ${updates}`;
 }
 
-function waitingRow(row, { canAct, busy }) {
+// The admin page's spinner. With Reduce Motion on it holds still (CSS) and
+// the words beside it carry the meaning.
+const SPINNER = `<span class="calm-spin" aria-hidden="true"></span>`;
+
+// The admin page's busy(): the button being waited on turns into a spinner
+// and a word; every other button waits, disabled.
+function actionButton({ cls, action, attrs = "", label, verb, mine = false, anyBusy = false }) {
+  const waiting = anyBusy ? ' disabled aria-busy="true"' : "";
+  return `<button class="${cls}" type="button" data-security-action="${action}"${attrs}${waiting}>${mine ? `${SPINNER}${escapeHtml(verb)}` : escapeHtml(label)}</button>`;
+}
+
+function waitingRow(row, { canAct, busy, busyVmid = null }) {
   if (row?.nothingToPatch === true) {
     return calmLine({ text: machineLabel(row), aside: typeof row.nothingReason === "string" && row.nothingReason ? row.nothingReason : "Nothing to patch right now.", attrs: 'data-calm-row="nothing"' });
   }
   const tone = row?.tier === "Fix now" ? "bad" : "quiet";
+  if (isNumber(row?.vmid) && row.vmid === busyVmid) {
+    // Like the admin page: while norco makes the preview, the row says so and spins.
+    return `<div class="calm-line is-${tone} calm-line--two" data-calm-row="waiting"><div class="calm-line__stack"><strong>${escapeHtml(machineLabel(row))}</strong><span class="calm-line__text calm-working" role="status">Asking norco what would change. Usually 1–2 minutes.</span></div>${SPINNER}</div>`;
+  }
   const just = isNumber(row?.justPatchedAt) ? " · just patched, waiting for Wazuh" : "";
   const button = canAct && isNumber(row?.vmid)
     ? `<button class="button button--compact" type="button" data-security-action="patch-preview" data-vmid="${row.vmid}"${busy ? ' disabled aria-busy="true"' : ""}>Preview</button>`
@@ -210,6 +225,72 @@ function runningLine(engine, job, adminUrl) {
     aside: lost ? "Can't reach the engine, still trying" : "Patching now",
     attrs: 'data-calm-row="running"'
   });
+}
+
+// The admin page's running card: a five-part bar, then the steps, the current
+// one spinning. Steps and the health countdown come from following the job;
+// from the overview alone only the current step is known.
+const PROGRESS_STEPS = Object.freeze([
+  ["snapshotting", "Safety snapshot"],
+  ["upgrading", "Install updates"],
+  ["rebooting", "Restart"],
+  ["verifying", "Health check"],
+  [null, "Done, or rolled back"]
+]);
+
+const clockTime = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+/** Pure: what the progress block shows for a running job, or null. */
+export function patchProgress(running, now = Date.now(), receivedAt = null) {
+  if (!running || typeof running !== "object") return null;
+  if (running.state === "handed_to_norco") return { single: "norco is patching it." };
+  const steps = list(running.steps);
+  const startOf = (state) => steps.find((step) => step?.state === state) ?? null;
+  // "done" without an outcome yet is the last step (the engine is wrapping up),
+  // never the first; any other unknown state starts at the beginning.
+  const cur = running.state === "done"
+    ? PROGRESS_STEPS.length - 1
+    : Math.max(0, PROGRESS_STEPS.findIndex(([state]) => state === running.state));
+  const rows = PROGRESS_STEPS.map(([state, label], i) => {
+    const finished = i < cur ? securityTime(startOf(PROGRESS_STEPS[i + 1][0])?.at) : null;
+    const note = typeof startOf(state)?.note === "string" ? startOf(state).note : null;
+    return { label, state: i < cur ? "done" : i === cur ? "now" : "todo", finished, note };
+  });
+  let leftText = null;
+  let byText = null;
+  if (running.state === "verifying" && isNumber(running.healthLeftMs)) {
+    const elapsed = isNumber(receivedAt) ? Math.max(0, now - receivedAt) : 0;
+    const left = Math.max(0, running.healthLeftMs - elapsed);
+    if (left > 0) {
+      const seconds = Math.ceil(left / 1000);
+      leftText = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} left`;
+      byText = `If ${machineLabel(running)} isn't healthy by ${clockTime(now + left)}, it rolls back to the snapshot by itself.`;
+    } else {
+      leftText = "Deciding…";
+    }
+  }
+  const stepText = running.state === "confirmed" ? "Starting" : `Step ${cur + 1} of 5: ${PROGRESS_STEPS[cur][1].toLowerCase()}`;
+  return { single: null, cur, rows, stepText, leftText, byText };
+}
+
+function progressBlock(engine, job, now) {
+  const polled = job?.job && typeof job.job === "object" ? job.job : null;
+  if (polled?.outcome) return "";
+  const followed = job?.running && typeof job.running === "object" ? job.running : null;
+  const running = followed ?? polled ?? (engine.running && typeof engine.running === "object" ? engine.running : null);
+  const model = patchProgress(running, now, job?.receivedAt ?? null);
+  if (!model) return "";
+  if (model.single) {
+    return `<div class="calm-progress"><p class="calm-progress__now" role="status">${escapeHtml(model.single)}</p><p class="calm-muted">norco patches this machine itself, so its steps aren't shown here.</p></div>`;
+  }
+  const bar = PROGRESS_STEPS.map((_, i) => `<span class="calm-seg is-${i < model.cur ? "done" : i === model.cur ? "now" : "todo"}"></span>`).join("");
+  const rows = model.rows.map((row) => {
+    const aside = row.state === "now" && model.leftText
+      ? model.leftText
+      : [row.note, row.state === "done" ? (row.finished === null ? "Done" : `Done ${clockTime(row.finished)}`) : null].filter(Boolean).join(" · ");
+    return `<li class="calm-progress__step is-${row.state}"><span class="calm-progress__mark" aria-hidden="true"></span><span>${escapeHtml(row.label)}</span>${aside ? `<span class="calm-progress__aside">${escapeHtml(aside)}</span>` : ""}</li>`;
+  }).join("");
+  return `<div class="calm-progress"><div class="calm-bar" aria-hidden="true">${bar}</div><p class="calm-progress__now" role="status">${escapeHtml(model.stepText)}</p><ol class="calm-progress__steps">${rows}</ol>${model.byText ? `<p class="calm-muted">${escapeHtml(model.byText)}</p>` : ""}</div>`;
 }
 
 function recentFold(engine, expanded, now) {
@@ -304,17 +385,17 @@ function wazuhLine(engine, expanded) {
 function stopControl(canAct, confirmStop, busy) {
   if (!canAct) return "";
   if (confirmStop) {
-    return `<div class="calm-confirm" role="group" aria-label="Emergency stop"><p>Stop all patching? Only the admin page can turn it back on.</p><div class="calm-actions"><button class="button button--danger" type="button" data-security-action="patch-stop"${busy ? ' disabled aria-busy="true"' : ""}>Stop patching</button><button class="button" type="button" data-security-action="patch-stop-keep">Keep going</button></div></div>`;
+    return `<div class="calm-confirm" role="group" aria-label="Emergency stop"><p>Stop all patching? Only the admin page can turn it back on.</p><div class="calm-actions">${actionButton({ cls: "button button--danger", action: "patch-stop", label: "Stop patching", verb: "Stopping", mine: busy, anyBusy: busy })}<button class="button" type="button" data-security-action="patch-stop-keep">Keep going</button></div></div>`;
   }
   return `<button class="button button--compact calm-stop" type="button" data-security-action="patch-stop-ask">Emergency stop</button>`;
 }
 
 /**
  * The Patching page. `view`: { response, job: {job, running, error}|null,
- * expanded: Set, now, busy: action name|null, error: sentence|null,
- * confirmStop: boolean }.
+ * expanded: Set, now, busy: action name|null, busyVmid: the machine being
+ * previewed|null, error: sentence|null, confirmStop: boolean }.
  */
-export function renderSecurityPatching({ response = null, job = null, expanded = new Set(), now = Date.now(), busy = null, error = null, confirmStop = false } = {}) {
+export function renderSecurityPatching({ response = null, job = null, expanded = new Set(), now = Date.now(), busy = null, busyVmid = null, error = null, confirmStop = false } = {}) {
   const header = (aside = "") => `<header class="sec-header"><div><span class="section-kicker">Security</span><h2>Patching</h2></div>${aside}</header>`;
   if (!response) return `<div class="sec-page calm-page">${header()}<p class="sec-loading">Loading patching…</p></div>`;
   if (response.reason === "NOT_CONFIGURED") return `<div class="sec-page calm-page">${header()}${connectCard()}</div>`;
@@ -329,12 +410,12 @@ export function renderSecurityPatching({ response = null, job = null, expanded =
   const stopDetail = list(engine.needsYou).find((entry) => entry?.kind === "stop")?.detail ?? null;
   const waiting = list(engine.waiting);
   const waitingCard = waiting.length
-    ? `<section class="calm-card" aria-label="Waiting">${waiting.map((row) => waitingRow(row, { canAct, busy: Boolean(busy) })).join("")}</section>`
+    ? `<section class="calm-card" aria-label="Waiting">${waiting.map((row) => waitingRow(row, { canAct, busy: Boolean(busy), busyVmid: busy === "preview" ? busyVmid : null })).join("")}</section>`
     : "";
   const failed = list(engine.needsYou).filter((entry) => entry?.kind === "failed")
     .map((entry) => calmLine({ word: "Failed", tone: "bad", text: typeof entry.text === "string" ? entry.text : "A patch failed", action: adminLink(engine.adminUrl, "Details on the admin page") }))
     .join("");
-  const jobLine = runningLine(engine, job, engine.adminUrl);
+  const jobLine = runningLine(engine, job, engine.adminUrl) + progressBlock(engine, job, now);
   const rare = [
     recentFold(engine, expanded, now),
     noResultsFold(engine, expanded),
@@ -347,7 +428,6 @@ export function renderSecurityPatching({ response = null, job = null, expanded =
     ${outageBanner(response, null, now)}
     ${stopBanner(engine.stop, engine.adminUrl, stopDetail)}
     ${error ? `<p class="calm-error" role="alert">${escapeHtml(error)}</p>` : ""}
-    ${busy === "preview" ? `<p class="calm-muted" role="status">Making the preview. This can take a minute or two.</p>` : ""}
     ${wazuhLine(engine, expanded)}
     ${jobLine || failed ? `<section class="calm-card" aria-label="Now">${jobLine}${failed}</section>` : ""}
     ${waitingCard}
@@ -431,14 +511,14 @@ export function renderPatchPreview({ preview, now = Date.now(), busy = null, err
   const view = preview?.view && typeof preview.view === "object" ? preview.view : {};
   const jobId = typeof view.jobId === "string" ? view.jobId : preview?.job?.id;
   const clock = countdown(view.expiresAt, now);
-  const disabled = busy ? ' disabled aria-busy="true"' : "";
   const canConfirm = view.ok === true && !clock.expired && typeof view.hash === "string" && typeof jobId === "string";
-  const cancel = `<button class="button" type="button" data-security-action="patch-cancel" data-job-id="${escapeHtml(jobId ?? "")}"${disabled}>Cancel preview</button>`;
+  const anyBusy = Boolean(busy);
+  const cancel = actionButton({ cls: "button", action: "patch-cancel", attrs: ` data-job-id="${escapeHtml(jobId ?? "")}"`, label: "Cancel preview", verb: "Cancelling", mine: busy === "cancel", anyBusy });
   let actions;
   if (canConfirm) {
-    actions = `<button class="button button--primary" type="button" data-security-action="patch-confirm" data-job-id="${escapeHtml(jobId)}" data-hash="${escapeHtml(view.hash)}"${disabled}>Patch now</button>${cancel}`;
+    actions = `${actionButton({ cls: "button button--primary", action: "patch-confirm", attrs: ` data-job-id="${escapeHtml(jobId)}" data-hash="${escapeHtml(view.hash)}"`, label: "Patch now", verb: "Starting", mine: busy === "confirm", anyBusy })}${cancel}`;
   } else if (clock.expired && isNumber(view.vmid)) {
-    actions = `<button class="button button--primary" type="button" data-security-action="patch-preview" data-vmid="${view.vmid}"${disabled}>Preview again</button>${cancel}`;
+    actions = `${actionButton({ cls: "button button--primary", action: "patch-preview", attrs: ` data-vmid="${view.vmid}"`, label: "Preview again", verb: "Making the preview", mine: busy === "preview", anyBusy })}${cancel}`;
   } else {
     actions = cancel;
   }

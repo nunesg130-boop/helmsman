@@ -572,9 +572,121 @@ test("a finished job line clears once the overview lists it", async () => {
   env.controller.unmount();
 });
 
-test("while a preview is being made the page says so, so it isn't tapped again", () => {
-  const html = page(quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 2) }), {}, { busy: "preview" });
-  assert.match(html, /Making the preview\. This can take a minute or two\./);
-  assert.match(html, /role="status"/);
-  assert.doesNotMatch(page(quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 2) })), /Making the preview/);
+test("while a preview is being made, that machine's row spins and says so, like the admin page", () => {
+  const engine = quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 2) });
+  const html = page(engine, {}, { busy: "preview", busyVmid: 110 });
+  const row = html.slice(html.indexOf("jellyfin"), html.indexOf("opencloud"));
+  assert.match(row, /class="calm-spin"/);
+  assert.match(row, /role="status"[^>]*>Asking norco what would change\. Usually 1–2 minutes\./);
+  assert.doesNotMatch(row, /data-security-action="patch-preview"/);
+  const other = html.slice(html.indexOf("opencloud"));
+  assert.match(other, /data-security-action="patch-preview" data-vmid="152" disabled/);
+  assert.doesNotMatch(page(engine), /calm-spin|Asking norco/);
+});
+
+test("a busy button turns into a spinner and a word, like the admin page", () => {
+  const confirm = preview({}, { busy: "confirm" });
+  assert.match(confirm, /data-security-action="patch-confirm"[^>]*><span class="calm-spin" aria-hidden="true"><\/span>Starting<\/button>/);
+  assert.match(confirm, /data-security-action="patch-cancel"[^>]*disabled[^>]*>Cancel preview<\/button>/);
+  const cancel = preview({}, { busy: "cancel" });
+  assert.match(cancel, /data-security-action="patch-cancel"[^>]*><span class="calm-spin" aria-hidden="true"><\/span>Cancelling<\/button>/);
+  assert.match(cancel, /data-security-action="patch-confirm"[^>]*>Patch now<\/button>/);
+  const again = preview({ expiresAt: now - 1000 }, { busy: "preview" });
+  assert.match(again, /data-security-action="patch-preview"[^>]*><span class="calm-spin" aria-hidden="true"><\/span>Making the preview<\/button>/);
+  const stopping = page(quietOverviewFixture(), {}, { busy: "stop", confirmStop: true });
+  assert.match(stopping, /data-security-action="patch-stop"[^>]*><span class="calm-spin" aria-hidden="true"><\/span>Stopping<\/button>/);
+});
+
+test("a running patch shows the admin page's five-part bar and steps, the current one spinning", () => {
+  const job = {
+    job: jobFixture({ state: "rebooting", confirmedAt: now - 300_000 }),
+    running: { id: "dddddddddddd", vmid: 110, machine: "jellyfin", state: "rebooting", steps: [
+      { state: "snapshotting", at: now - 300_000 }, { state: "upgrading", at: now - 240_000 }, { state: "rebooting", at: now - 60_000 }
+    ] },
+    error: null
+  };
+  const html = page(quietOverviewFixture(), {}, { job });
+  const bar = html.match(/<div class="calm-bar" aria-hidden="true">([\s\S]*?)<\/div>/);
+  assert.ok(bar, "the five-part bar is shown");
+  assert.deepEqual([...bar[1].matchAll(/calm-seg is-(\w+)/g)].map((m) => m[1]), ["done", "done", "now", "todo", "todo"]);
+  assert.match(html, /role="status"[^>]*>Step 3 of 5: restart</);
+  const steps = [...html.matchAll(/<li class="calm-progress__step is-(\w+)">/g)].map((m) => m[1]);
+  assert.deepEqual(steps, ["done", "done", "now", "todo", "todo"]);
+  assert.match(html, /<li class="calm-progress__step is-now"><span class="calm-progress__mark" aria-hidden="true"><\/span><span>Restart<\/span>/);
+  assert.equal(count(html, ">Done "), 2, "finished steps say when they finished");
+});
+
+test("the health check counts down, and norco's own patch is one line", () => {
+  const verifying = { job: jobFixture({ state: "verifying" }), running: { id: "dddddddddddd", vmid: 110, machine: "jellyfin", state: "verifying", healthLeftMs: 125_000, steps: [] }, error: null };
+  assert.match(page(quietOverviewFixture(), {}, { job: verifying }), /2:05 left/);
+  const norco = { job: jobFixture({ state: "handed_to_norco" }), running: { id: "dddddddddddd", vmid: 100, machine: "norco", state: "handed_to_norco" }, error: null };
+  const html = page(quietOverviewFixture(), {}, { job: norco });
+  assert.match(html, /norco is patching it\./);
+  assert.doesNotMatch(html, /calm-bar/);
+});
+
+test("a finished patch shows no bar", () => {
+  const done = { job: jobFixture({ state: "done", outcome: "success" }), running: null, error: null };
+  assert.doesNotMatch(page(quietOverviewFixture(), {}, { job: done }), /calm-bar|calm-progress/);
+});
+
+test("the spinners hold still with Reduce Motion on, like the admin page", async () => {
+  const css = await readFile(new URL("../src/ui/security.css", import.meta.url), "utf8");
+  assert.match(css, /\.calm-spin\s*\{[^}]*animation:\s*calm-spin/);
+  assert.match(css, /@keyframes calm-spin/);
+  const reduced = css.slice(css.lastIndexOf("@media (prefers-reduced-motion: reduce)"));
+  assert.match(reduced, /\.calm-spin/);
+  assert.match(reduced, /\.calm-progress__step\.is-now \.calm-progress__mark/);
+  assert.match(reduced, /animation:\s*none/);
+});
+
+test("tapping Preview spins that machine's row until the preview arrives", async () => {
+  let release;
+  const { api } = patchingApi(quietOverviewFixture({ waiting: overviewFixture().waiting.slice(0, 2) }), {
+    "/api/v2/security/patch/preview": () => new Promise((resolve) => { release = () => resolve({ ok: true, job: jobFixture(), view: previewFixture() }); })
+  });
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-preview", vmid: "110" });
+  await flush();
+  const row = env.root.markup.slice(env.root.markup.indexOf("jellyfin"), env.root.markup.indexOf("opencloud"));
+  assert.match(row, /calm-spin/);
+  assert.match(row, /Asking norco what would change/);
+  release();
+  await flush();
+  assert.doesNotMatch(env.root.markup, /Asking norco/);
+  assert.match(env.root.markup, /patch-preview-title/);
+  env.controller.unmount();
+});
+
+test("following a running patch shows its steps with the current one spinning", async () => {
+  const { api } = patchingApi(quietOverviewFixture(), {
+    "/api/v2/security/patch/preview": () => ({ ok: true, job: jobFixture(), view: previewFixture() }),
+    "/api/v2/security/patch/confirm": () => ({ ok: true, job: jobFixture({ state: "confirmed", confirmedAt: now }) }),
+    "/api/v2/security/patch/job/": () => ({ ok: true, job: jobFixture({ state: "verifying", confirmedAt: now }), running: { id: "dddddddddddd", vmid: 110, machine: "jellyfin", state: "verifying", healthLeftMs: 90_000, steps: [{ state: "snapshotting", at: now - 60_000 }] } })
+  });
+  const env = environment(api);
+  env.controller.mount(env.root, "security-patching");
+  await flush();
+  env.click({ securityAction: "patch-preview", vmid: "110" });
+  await flush();
+  env.click({ securityAction: "patch-confirm", jobId: "dddddddddddd", hash: "a".repeat(64) });
+  await flush();
+  env.runTimers(3000);
+  await flush();
+  assert.match(env.root.markup, /calm-progress__step is-now/);
+  assert.match(env.root.markup, /Step 4 of 5: health check/);
+  assert.match(env.root.markup, /1:30 left/);
+  env.controller.unmount();
+});
+
+test("a job that has reached done but has no outcome yet sits on the last step, not the first", () => {
+  const job = { job: jobFixture({ state: "done", confirmedAt: now - 600_000 }), running: { id: "dddddddddddd", vmid: 110, machine: "jellyfin", state: "done", steps: [
+    { state: "snapshotting", at: now - 600_000 }, { state: "upgrading", at: now - 540_000 }, { state: "rebooting", at: now - 300_000 }, { state: "verifying", at: now - 240_000 }
+  ] }, error: null };
+  const html = page(quietOverviewFixture(), {}, { job });
+  const bar = html.match(/<div class="calm-bar" aria-hidden="true">([\s\S]*?)<\/div>/);
+  assert.deepEqual([...bar[1].matchAll(/calm-seg is-(\w+)/g)].map((m) => m[1]), ["done", "done", "done", "done", "now"]);
+  assert.match(html, /Step 5 of 5: done, or rolled back/);
 });

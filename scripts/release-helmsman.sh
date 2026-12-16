@@ -21,7 +21,7 @@
 # server; updating Helmsman stays your own pull and up -d.
 #
 #   release-helmsman.sh
-#   release-helmsman.sh --version 1.25.2 --output-path /root/helmsman-releases
+#   release-helmsman.sh --version 1.25.3 --output-path /root/helmsman-releases
 #
 # Options: --version X, --repository-path DIR, --output-path DIR,
 #          --workflow-timeout-minutes N

@@ -724,7 +724,7 @@ export function createSecurityController(deps) {
     // Patching: the overview read, an open preview, the job being followed,
     // the action in flight (one at a time), the last refusal sentence, and
     // whether the emergency stop is asking for its second tap.
-    patching: { response: null, preview: null, job: null, busy: null, error: null, previewError: null, confirmStop: false },
+    patching: { response: null, preview: null, job: null, busy: null, busyVmid: null, error: null, previewError: null, confirmStop: false },
     expanded: new Set(),
     loadingPlan: null,
     loadingIncidents: null,
@@ -766,7 +766,7 @@ export function createSecurityController(deps) {
       const patching = state.patching;
       deps.setMarkup(root, patching.preview
         ? renderPatchPreview({ preview: patching.preview, now: at, busy: patching.busy, error: patching.previewError, expanded: state.expanded, adminUrl: engineOf(patching.response)?.adminUrl ?? null })
-        : renderSecurityPatching({ response: patching.response, job: patching.job, expanded: state.expanded, now: at, busy: patching.busy, error: patching.error, confirmStop: patching.confirmStop }));
+        : renderSecurityPatching({ response: patching.response, job: patching.job, expanded: state.expanded, now: at, busy: patching.busy, busyVmid: patching.busyVmid, error: patching.error, confirmStop: patching.confirmStop }));
       return;
     }
     const view = { plan: state.plan, holds: state.holds, sections: state.sections, expanded: state.expanded, now: at };
@@ -983,9 +983,10 @@ export function createSecurityController(deps) {
   }
 
   // One patch action at a time: a second tap while one is in flight does nothing.
-  async function patchAction(name, path, body, apply) {
+  async function patchAction(name, path, body, apply, { vmid = null } = {}) {
     if (state.patching.busy) return;
     state.patching.busy = name;
+    state.patching.busyVmid = vmid;
     state.patching.error = null;
     state.patching.previewError = null;
     render();
@@ -997,6 +998,7 @@ export function createSecurityController(deps) {
       else state.patching.error = patchErrorText(error);
     } finally {
       state.patching.busy = null;
+      state.patching.busyVmid = null;
     }
     render();
   }
@@ -1007,7 +1009,7 @@ export function createSecurityController(deps) {
       state.patching.preview = { job: result?.job ?? null, view: result?.view ?? null };
       startTick();
       scrollToTop();
-    });
+    }, { vmid });
   }
 
   function confirmPatch(jobId, hash) {
@@ -1058,7 +1060,7 @@ export function createSecurityController(deps) {
     try {
       const result = await deps.api(`/api/v2/security/patch/job/${id}`);
       if (state.patching.job !== followed) return;
-      state.patching.job = { job: { ...followed.job, ...(result?.job ?? {}) }, running: result?.running ?? null, error: null };
+      state.patching.job = { job: { ...followed.job, ...(result?.job ?? {}) }, running: result?.running ?? null, error: null, receivedAt: now() };
     } catch (error) {
       if (state.patching.job !== followed) return;
       state.patching.job = { ...followed, error: typeof error?.code === "string" ? error.code : "ENGINE_ERROR" };

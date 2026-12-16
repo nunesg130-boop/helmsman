@@ -1167,3 +1167,129 @@
 .calm-sheet .sec-header > .calm-word {
   align-self: center;
 }
+
+/* Motion copied from the security engine's admin page --------------------
+   The spinner marks something being waited on, and the running patch shows
+   a five-part bar with the current step's ring turning. With Reduce Motion
+   on, both hold still and the words beside them carry the meaning. */
+.calm-spin {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border: 2.4px solid rgba(255, 255, 255, 0.15);
+  border-top-color: var(--sec-info);
+  border-radius: 50%;
+  animation: calm-spin 0.9s linear infinite;
+}
+
+.button > .calm-spin {
+  border-color: color-mix(in srgb, currentColor 22%, transparent);
+  border-top-color: currentColor;
+  width: 14px;
+  height: 14px;
+  margin-right: 7px;
+  vertical-align: -2px;
+  display: inline-block;
+}
+
+@keyframes calm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.calm-line .calm-line__stack .calm-line__text.calm-working {
+  color: var(--sec-info);
+}
+
+.calm-progress {
+  display: grid;
+  gap: 8px;
+  padding: 4px 0 12px;
+}
+
+.calm-bar {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.calm-seg {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.calm-seg.is-done {
+  background: var(--sec-success);
+}
+
+.calm-seg.is-now {
+  background: linear-gradient(90deg, var(--sec-info) 55%, rgba(255, 255, 255, 0.1) 55%);
+}
+
+.calm-progress__now {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.calm-progress__steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.calm-progress__step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  font-size: 13px;
+}
+
+.calm-progress__step.is-now {
+  font-weight: 600;
+}
+
+.calm-progress__step.is-todo {
+  color: var(--muted);
+}
+
+.calm-progress__mark {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  border-radius: 50%;
+}
+
+.calm-progress__step.is-done .calm-progress__mark {
+  border-color: var(--sec-success);
+  background: var(--sec-success);
+}
+
+.calm-progress__step.is-now .calm-progress__mark {
+  border-color: var(--sec-info);
+  border-top-color: rgba(255, 255, 255, 0.15);
+  animation: calm-spin 0.9s linear infinite;
+}
+
+.calm-progress__aside {
+  margin-left: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.calm-progress__step.is-now .calm-progress__aside {
+  color: var(--sec-info);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .calm-spin,
+  .calm-progress__step.is-now .calm-progress__mark {
+    animation: none;
+  }
+}
