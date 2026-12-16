@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { overviewFixture } from "./fixtures/security-patching.mjs";
 import {
   SECURITY_ROUTE_IDS,
   SECURITY_RESPONSE_LIMITS,
@@ -53,7 +54,8 @@ test("the route table lists exactly the engine's read-only routes", () => {
   assert.deepEqual([...SECURITY_ROUTE_IDS], [
     "health", "plan", "planItem", "holds", "posture", "assets",
     "asset", "issues", "unknowns", "exposure", "images", "vulnerabilities",
-    "incidents", "incident", "detectionStatus", "detectionEvents"
+    "incidents", "incident", "detectionStatus", "detectionEvents",
+    "remediationOverview"
   ]);
   assert.ok(Object.isFrozen(SECURITY_ROUTE_IDS));
 });
@@ -425,4 +427,41 @@ test("detection events keep item and file-change fields and are capped", () => {
   const many = Array.from({ length: 600 }, (_, i) => ({ id: String(i), kind: "auth_fail" }));
   assert.equal(normalizeSecurityResponse("detectionEvents", { items: many }).items.length, 500);
   assert.equal(normalizeSecurityResponse("incidents", { items: many }).items.length, 500);
+});
+
+test("remediationOverview authorizes only GET with no parameters", () => {
+  assert.deepEqual(authorizeSecurityRoute("remediationOverview"), { routeId: "remediationOverview", path: "/api/v1/remediation/overview" });
+  rejectsWithCode(() => authorizeSecurityRoute("remediationOverview", "GET", { vmid: "1" }), "INVALID_PARAMETERS");
+  rejectsWithCode(() => authorizeSecurityRoute("remediationOverview", "POST"), "METHOD_NOT_ALLOWED");
+});
+
+test("remediation overview normalizer keeps documented fields only", () => {
+  const fixture = overviewFixture();
+  const sent = { ...fixture, extra: 1, recent: fixture.recent.map((job) => ({ ...job, reason: "runner tail: openssl 3.0.17" })) };
+  const normalized = normalizeSecurityResponse("remediationOverview", sent);
+  assert.equal(Object.hasOwn(normalized, "extra"), false);
+  assert.equal(Object.hasOwn(normalized.recent[0], "reason"), false);
+  assert.deepEqual(normalized, fixture);
+});
+
+test("remediation overview keeps an unknown needsYou kind with its text", () => {
+  const normalized = normalizeSecurityResponse("remediationOverview", overviewFixture({ needsYou: [{ kind: "new_kind", text: "T", secret: 1 }] }));
+  assert.deepEqual(normalized.needsYou, [{ kind: "new_kind", text: "T" }]);
+});
+
+test("remediation overview: norco stop may be unknown; strings and arrays are capped", () => {
+  const long = "x".repeat(SECURITY_RESPONSE_LIMITS.maximumStringLength + 50);
+  const normalized = normalizeSecurityResponse("remediationOverview", overviewFixture({
+    stop: { any: true, engine: false, norco: "unknown" },
+    needsYou: Array.from({ length: SECURITY_RESPONSE_LIMITS.maximumArrayLength + 5 }, () => ({ kind: "waiting", text: long }))
+  }));
+  assert.equal(normalized.stop.norco, "unknown");
+  assert.equal(normalized.needsYou.length, SECURITY_RESPONSE_LIMITS.maximumArrayLength);
+  assert.equal(normalized.needsYou[0].text.length, SECURITY_RESPONSE_LIMITS.maximumStringLength);
+  const odd = normalizeSecurityResponse("remediationOverview", overviewFixture({ stop: { any: true, engine: false, norco: "maybe" } }));
+  assert.equal(odd.stop.norco, null);
+});
+
+test("remediation overview that is not an object is refused", () => {
+  rejectsWithCode(() => normalizeSecurityResponse("remediationOverview", [1]), "UPSTREAM_ERROR");
 });

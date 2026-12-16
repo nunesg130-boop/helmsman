@@ -20,6 +20,13 @@ import {
   renderSecurityIncidents
 } from "./security-incidents.js";
 import { copyCommand, renderEdgeCard } from "./security-edge.js";
+import {
+  PATCHING_FOLDS,
+  SECURITY_PATCHING_PATH,
+  renderPatchPreview,
+  renderPatchingOverviewLine,
+  renderSecurityPatching
+} from "./security-patching.js";
 
 // Shared with security-incidents.js.
 export { escapeHtml };
@@ -352,7 +359,8 @@ export function renderSecurityOverview(view = {}) {
   const engine = engineOf(response);
   const banner = outageBanner(response, engine, now);
   // The incidents line has its own reads: it shows even when the plan can't.
-  const incidentsLine = typeof view.incidentsLine === "string" ? view.incidentsLine : "";
+  // The patching line also has its own read, and is "" when nothing needs you.
+  const incidentsLine = `${typeof view.incidentsLine === "string" ? view.incidentsLine : ""}${typeof view.patchingLine === "string" ? view.patchingLine : ""}`;
   const incidentsCard = incidentsLine ? `<section class="sec-card sec-summary">${incidentsLine}</section>` : "";
   // The edge card also comes from detection status, so it shows without a plan.
   const edgeCard = typeof view.edgeCard === "string" ? view.edgeCard : "";
@@ -675,7 +683,7 @@ export function renderSecurityMachineDetail(view = {}) {
 // ------------------------------------------------------------ controller --
 
 // The Security pages the controller draws; anything else falls back to Overview.
-export const SECURITY_PAGE_ROUTES = Object.freeze(["overview", "in-depth", "security-incidents"]);
+export const SECURITY_PAGE_ROUTES = Object.freeze(["overview", "in-depth", "security-incidents", "security-patching"]);
 export const SECURITY_CLOSED_PAGE_SIZE = 50;
 const STATUS_PATH = "/api/v2/security/detection/status";
 const closedIncidentsPath = (page) => `/api/v2/security/incidents?state=closed&page=${page}&pageSize=${SECURITY_CLOSED_PAGE_SIZE}`;
@@ -713,6 +721,10 @@ export function createSecurityController(deps) {
     // The Incidents page: the pinned open list and detection status (also read
     // for the Overview line), and the collapsed sections once opened.
     incidents: { open: null, status: null, accepted: null, closed: null, closedPage: 0, events: null },
+    // Patching: the overview read, an open preview, the job being followed,
+    // the action in flight (one at a time), the last refusal sentence, and
+    // whether the emergency stop is asking for its second tap.
+    patching: { response: null, preview: null, job: null, busy: null, error: null, previewError: null, confirmStop: false },
     expanded: new Set(),
     loadingPlan: null,
     loadingIncidents: null,
@@ -727,6 +739,8 @@ export function createSecurityController(deps) {
   let changeListener = null;
   let toggleListener = null;
   let visibilityListener = null;
+  let jobTimer = null;
+  let tickTimer = null;
 
   const visible = () => doc()?.visibilityState !== "hidden";
   const marksOf = () => (state.plan && state.plan.marks && typeof state.plan.marks === "object" ? state.plan.marks : null);
@@ -748,6 +762,13 @@ export function createSecurityController(deps) {
       }));
       return;
     }
+    if (state.route === "security-patching") {
+      const patching = state.patching;
+      deps.setMarkup(root, patching.preview
+        ? renderPatchPreview({ preview: patching.preview, now: at, busy: patching.busy, error: patching.previewError, expanded: state.expanded, adminUrl: engineOf(patching.response)?.adminUrl ?? null })
+        : renderSecurityPatching({ response: patching.response, job: patching.job, expanded: state.expanded, now: at, busy: patching.busy, error: patching.error, confirmStop: patching.confirmStop }));
+      return;
+    }
     const view = { plan: state.plan, holds: state.holds, sections: state.sections, expanded: state.expanded, now: at };
     if (state.route === "in-depth") {
       deps.setMarkup(root, renderSecurityInDepth(view, state.section));
@@ -755,7 +776,8 @@ export function createSecurityController(deps) {
     }
     const incidentsLine = renderIncidentsOverviewLine({ open: incidents.open, status: incidents.status, now: at });
     const edgeCard = renderEdgeCard({ status: incidents.status, now: at });
-    deps.setMarkup(root, renderSecurityOverview({ ...view, incidentsLine, edgeCard }));
+    const patchingLine = renderPatchingOverviewLine(state.patching.response);
+    deps.setMarkup(root, renderSecurityOverview({ ...view, incidentsLine, patchingLine, edgeCard }));
   }
 
   async function read(path) {
@@ -769,12 +791,14 @@ export function createSecurityController(deps) {
   async function loadPlan() {
     if (state.loadingPlan) return state.loadingPlan;
     state.loadingPlan = (async () => {
-      const [plan, holds, open, status] = await Promise.all([
+      const [plan, holds, open, status, patching] = await Promise.all([
         read("/api/v2/security/plan"),
         read("/api/v2/security/holds"),
         read(SECURITY_OPEN_INCIDENTS_PATH),
-        read(STATUS_PATH)
+        read(STATUS_PATH),
+        read(SECURITY_PATCHING_PATH)
       ]);
+      state.patching.response = keepLast(patching, state.patching.response);
       state.plan = keepLast(plan, state.plan);
       state.holds = keepLast(holds, state.holds);
       state.incidents.open = keepLast(open, state.incidents.open);
@@ -903,6 +927,10 @@ export function createSecurityController(deps) {
       void loadIncidents();
       return;
     }
+    if (state.route === "security-patching") {
+      void loadPatching();
+      return;
+    }
     void loadPlan();
     if (state.route === "in-depth") void loadSection(state.section);
   }
@@ -918,6 +946,153 @@ export function createSecurityController(deps) {
   function stopPolling() {
     if (timer) clearTimer(timer);
     timer = null;
+  }
+
+  // ----------------------------------------------------------- patching --
+
+  const JOB_POLL_MS = 3000;
+  // The sheet replaces the page: start each at its top, not mid-list.
+  const scrollToTop = () => {
+    if (typeof deps.scrollToTop === "function") deps.scrollToTop();
+    else globalThis.scrollTo?.({ top: 0 });
+  };
+  const JOB_ID = /^[0-9a-f]{12}$/u;
+  const HASH = /^[0-9a-f]{64}$/u;
+
+  async function loadPatching() {
+    const result = await read(SECURITY_PATCHING_PATH);
+    state.patching.response = keepLast(result, state.patching.response);
+    const engine = engineOf(state.patching.response);
+    const running = engine?.running;
+    const followed = state.patching.job?.job;
+    // A finished job's line stays only until the overview lists it.
+    if (followed?.outcome && list(engine?.recent).some((job) => job?.id === followed.id)) {
+      state.patching.job = null;
+    }
+    // A patch the engine says is running (perhaps started on the admin page)
+    // replaces whatever job this page was following.
+    if (running && typeof running.id === "string" && JOB_ID.test(running.id) && state.patching.job?.job?.id !== running.id) {
+      state.patching.job = { job: { id: running.id, vmid: running.vmid, machine: running.machine, state: running.state, outcome: null }, running: null, error: null };
+    }
+    if (state.patching.job && !state.patching.job.job?.outcome) startJobPolling();
+    if (state.route === "security-patching" || state.route === "overview") render();
+  }
+
+  function patchErrorText(error) {
+    return typeof error?.message === "string" && error.message ? error.message : "Helmsman couldn't do that. Try again in a moment.";
+  }
+
+  // One patch action at a time: a second tap while one is in flight does nothing.
+  async function patchAction(name, path, body, apply) {
+    if (state.patching.busy) return;
+    state.patching.busy = name;
+    state.patching.error = null;
+    state.patching.previewError = null;
+    render();
+    try {
+      const result = await deps.api(path, { method: "POST", body });
+      apply(result);
+    } catch (error) {
+      if (state.patching.preview) state.patching.previewError = patchErrorText(error);
+      else state.patching.error = patchErrorText(error);
+    } finally {
+      state.patching.busy = null;
+    }
+    render();
+  }
+
+  function previewPatch(vmid) {
+    if (!Number.isSafeInteger(vmid) || vmid < 1) return;
+    void patchAction("preview", "/api/v2/security/patch/preview", { vmid }, (result) => {
+      state.patching.preview = { job: result?.job ?? null, view: result?.view ?? null };
+      startTick();
+      scrollToTop();
+    });
+  }
+
+  function confirmPatch(jobId, hash) {
+    if (!JOB_ID.test(String(jobId)) || !HASH.test(String(hash))) return;
+    void patchAction("confirm", "/api/v2/security/patch/confirm", { jobId, hash }, (result) => {
+      const machine = state.patching.preview?.view ?? {};
+      state.patching.preview = null;
+      stopTick();
+      state.patching.job = { job: { vmid: machine.vmid, machine: machine.machine, ...(result?.job ?? {}), id: result?.job?.id ?? jobId }, running: null, error: null };
+      startJobPolling();
+      scrollToTop();
+      void loadPatching();
+    });
+  }
+
+  function cancelPreview(jobId) {
+    if (!JOB_ID.test(String(jobId))) {
+      state.patching.preview = null;
+      stopTick();
+      render();
+      return;
+    }
+    void patchAction("cancel", "/api/v2/security/patch/cancel", { jobId }, () => {
+      state.patching.preview = null;
+      stopTick();
+      scrollToTop();
+      void loadPatching();
+    });
+  }
+
+  function stopPatching() {
+    void patchAction("stop", "/api/v2/security/patch/stop", {}, () => {
+      state.patching.confirmStop = false;
+      deps.toast("Emergency stop is on. Only the admin page can turn it off.", "danger");
+      void loadPatching();
+    });
+  }
+
+  // Follows the job every 3 s while it runs and the page is visible. A failed
+  // read keeps the last step it knew and says the engine can't be reached.
+  async function pollJob() {
+    const followed = state.patching.job;
+    const id = followed?.job?.id;
+    if (!followed || !JOB_ID.test(String(id))) {
+      stopJobPolling();
+      return;
+    }
+    try {
+      const result = await deps.api(`/api/v2/security/patch/job/${id}`);
+      if (state.patching.job !== followed) return;
+      state.patching.job = { job: { ...followed.job, ...(result?.job ?? {}) }, running: result?.running ?? null, error: null };
+    } catch (error) {
+      if (state.patching.job !== followed) return;
+      state.patching.job = { ...followed, error: typeof error?.code === "string" ? error.code : "ENGINE_ERROR" };
+    }
+    if (state.patching.job.job?.outcome) {
+      stopJobPolling();
+      void loadPatching();
+    }
+    if (state.route === "security-patching") render();
+  }
+
+  function startJobPolling() {
+    if (jobTimer || !root || !visible()) return;
+    jobTimer = setTimer(() => {
+      if (visible()) void pollJob();
+    }, JOB_POLL_MS);
+  }
+
+  function stopJobPolling() {
+    if (jobTimer) clearTimer(jobTimer);
+    jobTimer = null;
+  }
+
+  // The preview's countdown repaints once a second while the sheet is open.
+  function startTick() {
+    if (tickTimer || !root) return;
+    tickTimer = setTimer(() => {
+      if (state.patching.preview && state.route === "security-patching" && visible()) render();
+    }, 1000);
+  }
+
+  function stopTick() {
+    if (tickTimer) clearTimer(tickTimer);
+    tickTimer = null;
   }
 
   // ---------------------------------------------------------- the modal --
@@ -1149,6 +1324,17 @@ export function createSecurityController(deps) {
     else if (action === "open-incident") openIncident(target.dataset.securityIncident);
     else if (action === "incidents-more") void loadMoreClosed();
     else if (action === "go-incidents") navigate("security-incidents");
+    else if (action === "go-patching") navigate("security-patching");
+    else if (action === "patch-preview") previewPatch(Number.parseInt(target.dataset.vmid, 10));
+    else if (action === "patch-confirm") confirmPatch(target.dataset.jobId, target.dataset.hash);
+    else if (action === "patch-cancel") cancelPreview(target.dataset.jobId);
+    else if (action === "patch-stop-ask") {
+      state.patching.confirmStop = true;
+      render();
+    } else if (action === "patch-stop-keep") {
+      state.patching.confirmStop = false;
+      render();
+    } else if (action === "patch-stop") stopPatching();
     else if (action === "copy-command") {
       void copyCommand(target, { clipboard: deps.clipboard ?? globalThis.navigator?.clipboard, document: doc(), setTimeout: deps.setTimeout });
     }
@@ -1190,6 +1376,12 @@ export function createSecurityController(deps) {
   // Remember which folds are open so a poll's repaint keeps them open.
   function onToggle(event) {
     const details = event.target;
+    const calm = details?.dataset?.calmFold;
+    if (calm && root?.contains?.(details) && Object.values(PATCHING_FOLDS).includes(calm)) {
+      if (details.open) state.expanded.add(calm);
+      else state.expanded.delete(calm);
+      return;
+    }
     if (!root?.contains?.(details) || !details?.dataset?.securitySection) return;
     const id = details.dataset.securitySection;
     // Browsers fire toggle for every `<details open>` each repaint builds:
@@ -1205,8 +1397,10 @@ export function createSecurityController(deps) {
     if (visible()) {
       refresh();
       startPolling();
+      if (state.patching.job && !state.patching.job.job?.outcome) startJobPolling();
     } else {
       stopPolling();
+      stopJobPolling();
     }
   }
 
@@ -1238,6 +1432,8 @@ export function createSecurityController(deps) {
     },
     unmount() {
       stopPolling();
+      stopJobPolling();
+      stopTick();
       if (clickListener) doc()?.removeEventListener?.("click", clickListener);
       if (changeListener) doc()?.removeEventListener?.("change", changeListener);
       if (toggleListener) doc()?.removeEventListener?.("toggle", toggleListener, true);

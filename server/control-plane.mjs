@@ -914,6 +914,17 @@ function infrastructureServiceCredentialNamespaces(credentials, serviceId) {
   return Object.keys(credentials.credentials || {}).filter((namespace) => namespace.startsWith(prefix));
 }
 
+// The engine's optional patch key lives beside the read token, in the same
+// destination-bound namespace, so a changed address or pin can never send it
+// anywhere new. Only whether it exists ever leaves the server.
+const SECURITY_PATCH_KEY_FIELD = "patchKey";
+const SECURITY_PATCH_KEY = /^[A-Za-z0-9\-._~+/]+=*$/u;
+
+function securityPatchKeyConfigured(credentials, service, policy) {
+  const namespace = infrastructureServiceCredentialNamespace(service, policy);
+  return Boolean(namespace && credentials.credentials?.[namespace]?.[SECURITY_PATCH_KEY_FIELD]?.configured === true);
+}
+
 function infrastructureServiceCredentialMetadata(credentials, service, policy) {
   const namespace = infrastructureServiceCredentialNamespace(service, policy);
   const fields = infrastructureServiceCredentialFields(
@@ -1029,6 +1040,7 @@ function infrastructureServiceMetadata(state, credentials, service) {
     updatedAt: service.updatedAt,
     credentialConfigured: credential.configured,
     credentialUpdatedAt: credential.updatedAt,
+    ...(service.type === "security" ? { patchKeyConfigured: securityPatchKeyConfigured(credentials, service, state.policy) } : {}),
     credentialFields: infrastructureServiceCredentialDefinitions(service.type, authMode)
       .map(({ id, label, hint }) => ({ id, label, hint })),
     authOptions: infrastructureServiceAuthOptions(service.type).map((option) => ({
@@ -1174,6 +1186,9 @@ export async function createControlPlane(options) {
     : null;
   const executeSecurityRead = typeof options.executeSecurityRead === "function"
     ? options.executeSecurityRead
+    : null;
+  const executeSecurityPatch = typeof options.executeSecurityPatch === "function"
+    ? options.executeSecurityPatch
     : null;
   // Tests shorten this; the browser API otherwise keeps engine reads for 60 s.
   const securityCacheTtlMs = Number.isSafeInteger(options.securityCacheTtlMs) && options.securityCacheTtlMs >= 0
@@ -2680,6 +2695,13 @@ export async function createControlPlane(options) {
               ? credentialStore.replaceServiceCredentials(nextNamespace, serviceCredentials)
               : undefined
           ));
+          // The engine's address and pin are unchanged here, so its patch
+          // key moves with the token.
+          if (previous.type === "security" && credentialStore.hasCredential(previousNamespace, SECURITY_PATCH_KEY_FIELD)) {
+            await credentialStore.useCredential(previousNamespace, SECURITY_PATCH_KEY_FIELD, (patchKey) => (
+              credentialStore.setCredential(nextNamespace, SECURITY_PATCH_KEY_FIELD, Buffer.from(patchKey))
+            ));
+          }
           staged.push({ previousNamespace, nextNamespace });
         }
 
@@ -3927,6 +3949,14 @@ export async function createControlPlane(options) {
         const previousNamespace = infrastructureServiceCredentialNamespace(previous, state.policy);
         const nextNamespace = infrastructureServiceCredentialNamespace(nextService, state.policy);
         let stagedCredential = false;
+        // The patch key follows a new token or a new approval, but never a
+        // new address, pin or engine type (securityChanged).
+        const carryPatchKey = type === "security"
+          && previous?.type === "security"
+          && !securityChanged
+          && previousNamespace
+          && previousNamespace !== nextNamespace
+          && credentialStore.hasCredential(previousNamespace, SECURITY_PATCH_KEY_FIELD);
         try {
           if (submittedCredentials) {
             await credentialStore.replaceServiceCredentials(nextNamespace, submittedCredentials);
@@ -3936,6 +3966,11 @@ export async function createControlPlane(options) {
               credentialStore.replaceServiceCredentials(nextNamespace, serviceCredentials)
             ));
             stagedCredential = true;
+          }
+          if (carryPatchKey && stagedCredential) {
+            await credentialStore.useCredential(previousNamespace, SECURITY_PATCH_KEY_FIELD, (patchKey) => (
+              credentialStore.setCredential(nextNamespace, SECURITY_PATCH_KEY_FIELD, Buffer.from(patchKey))
+            ));
           }
           const revision = state.revision;
           try {
@@ -3989,6 +4024,52 @@ export async function createControlPlane(options) {
         state.infrastructureServices[savedService.id]
       )
     );
+  }
+
+  // PUT { patchKey } saves the security engine's optional patch key; DELETE
+  // removes it. Write-only: the answer says only whether one is saved.
+  async function securityPatchKeyApi(request, response, id) {
+    if (!["PUT", "DELETE"].includes(request.method)) {
+      await authenticate(request, { requireCsrf: false, requireFresh: false });
+      fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
+    }
+    await authenticate(request, true);
+    let patchKey = null;
+    if (request.method === "PUT") {
+      const body = requirePlainObject(await readBoundedJson(request));
+      requireExactKeys(body, ["patchKey"]);
+      if (typeof body.patchKey !== "string"
+        || Buffer.byteLength(body.patchKey, "utf8") > 4096
+        || !SECURITY_PATCH_KEY.test(body.patchKey)) {
+        fail(400, "INVALID_CREDENTIAL", "Enter the patch key exactly as the admin page showed it.");
+      }
+      patchKey = Buffer.from(body.patchKey, "utf8");
+      body.patchKey = undefined;
+    }
+    try {
+      await serializeServiceMutation(async () => {
+        const { state, service } = infrastructureServiceById(id);
+        if (service.type !== "security") fail(404, "NOT_FOUND", "Not found.");
+        const namespace = infrastructureServiceCredentialNamespace(service, state.policy);
+        if (patchKey) {
+          await credentialStore.setCredential(namespace, SECURITY_PATCH_KEY_FIELD, patchKey);
+        } else {
+          await credentialStore.removeCredential(namespace, SECURITY_PATCH_KEY_FIELD);
+        }
+      });
+    } finally {
+      patchKey?.fill(0);
+    }
+    recordEvent({
+      level: "info",
+      category: "connector",
+      event: "security_patch_key",
+      outcome: request.method === "PUT" ? "saved" : "removed",
+      service: "security",
+      targetType: "infrastructure_service",
+      targetId: id
+    });
+    sendJson(response, 200, { patchKeyConfigured: request.method === "PUT" });
   }
 
   async function infrastructureServicesApi(request, response, id = null) {
@@ -4288,6 +4369,7 @@ export async function createControlPlane(options) {
   function securityBrowserRoute(pathname) {
     if (pathname === "/api/v2/security/plan") return { routeId: "plan", pathParameters: {} };
     if (pathname === "/api/v2/security/holds") return { routeId: "holds", pathParameters: {} };
+    if (pathname === "/api/v2/security/patching") return { routeId: "remediationOverview", pathParameters: {} };
     if (pathname === "/api/v2/security/incidents") return { routeId: "incidents", pathParameters: {} };
     const incident = pathname.match(/^\/api\/v2\/security\/incidents\/([^/]+)$/u);
     if (incident) return { routeId: "incident", pathParameters: { id: incident[1] } };
@@ -4345,7 +4427,7 @@ export async function createControlPlane(options) {
     // must also require the owner role: security findings are owner-only.
     // Like every other read, it does not need a fresh Jellyfin check, so a
     // Jellyfin outage does not take the Security tab down with it.
-    await authenticate(request, { requireCsrf: false, requireFresh: false });
+    const session = await authenticate(request, { requireCsrf: false, requireFresh: false });
     if (request.method !== "GET") fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
     const route = securityBrowserRoute(url.pathname);
     if (!route) fail(404, "NOT_FOUND", "Not found.");
@@ -4359,7 +4441,9 @@ export async function createControlPlane(options) {
     }
     const respond = (result) => sendJson(response, 200, authorized.routeId === "plan"
       ? { ...withSecurityMarks(result), alerts: securityAlertsView() }
-      : result);
+      : authorized.routeId === "remediationOverview"
+        ? { ...result, ...securityPatchAbility(session, result) }
+        : result);
     const { state, service } = securityConnection();
     if (!service || service.enabled === false) {
       respond(unavailableSecurity("NOT_CONFIGURED"));
@@ -4376,11 +4460,13 @@ export async function createControlPlane(options) {
   // failure; see createSecurityCache.
   function loadSecurityRoute(state, service, authorized, parameters) {
     const key = `${service.id}:${service.targetRevision}:${authorized.routeId}:${authorized.path}`;
-    // The plan, holds, detection status and the open-incident list are kept
-    // apart from browsing so the Security tab and Helmy always have a last
-    // good copy; other incident pages and details are ordinary entries.
+    // The plan, holds, detection status, the patching overview and the
+    // open-incident list are kept apart from browsing so the Security tab,
+    // the Overview digest and Helmy always have a last good copy; other
+    // incident pages and details are ordinary entries.
     const pinned = authorized.routeId === "plan"
       || authorized.routeId === "holds"
+      || authorized.routeId === "remediationOverview"
       || authorized.routeId === "detectionStatus"
       || (authorized.routeId === "incidents" && authorized.path === SECURITY_OPEN_INCIDENTS_ENGINE_PATH);
     return securityCache.get(key, async () => {
@@ -4486,6 +4572,134 @@ export async function createControlPlane(options) {
       log(`Helmsman could not reconcile security done-marks: ${error?.code || error?.name || "error"}.`);
       return { ...result, marks: null };
     }
+  }
+
+  // ------------------------------------------------------------ patching --
+  // Owner gate for patching. Every signed-in session is the owner today;
+  // when viewer accounts exist, this is the one place that must refuse them.
+  function isOwner(session) {
+    return Boolean(session);
+  }
+
+  function requireOwner(session) {
+    if (!isOwner(session)) fail(403, "OWNER_ONLY", "Only Helmsman's owner can patch.");
+  }
+
+  function securityPatchKeyState() {
+    const { state, service } = securityConnection();
+    if (!service || service.enabled === false) return { state, service: null, configured: false };
+    return { state, service, configured: securityPatchKeyConfigured(credentialStore.publicSnapshot(), service, state.policy) };
+  }
+
+  // What the browser may show: whether a key is saved, and whether this
+  // session may patch now (owner, key saved, and the engine holds a key too).
+  // A last-good overview is not current evidence, so it never allows patching.
+  function securityPatchAbility(session, result) {
+    const { configured } = securityPatchKeyState();
+    return {
+      patchKeyConfigured: configured,
+      canPatch: isOwner(session) && configured && result?.available === true && result?.engine?.patchFromHelmsman === true
+    };
+  }
+
+  const SECURITY_PATCH_BODIES = Object.freeze({
+    preview: Object.freeze(["vmid"]),
+    confirm: Object.freeze(["jobId", "hash"]),
+    cancel: Object.freeze(["jobId"]),
+    stop: Object.freeze([])
+  });
+  // Actions after which the engine's patching overview is out of date.
+  const SECURITY_PATCH_CHANGES = new Set(["confirm", "cancel", "stop"]);
+
+  // POST /api/v2/security/patch/{preview|confirm|cancel|stop} and
+  // GET /api/v2/security/patch/job/<id>, sent with the engine's patch key.
+  async function securityPatchApi(request, response, url, action, jobId) {
+    const isJob = action === "job";
+    if (request.method !== (isJob ? "GET" : "POST")) {
+      await authenticate(request, { requireCsrf: false, requireFresh: false });
+      fail(405, "METHOD_NOT_ALLOWED", "That method is not allowed.");
+    }
+    const session = await authenticate(request, isJob ? { requireCsrf: false, requireFresh: false } : true);
+    requireOwner(session);
+    if (url.search) fail(404, "NOT_FOUND", "Not found.");
+    let input;
+    if (isJob) {
+      input = { jobId };
+    } else {
+      const body = requirePlainObject(await readBoundedJson(request));
+      requireExactKeys(body, SECURITY_PATCH_BODIES[action]);
+      input = { ...body };
+    }
+    const { state, service, configured } = securityPatchKeyState();
+    if (!service) fail(409, "SECURITY_NOT_CONFIGURED", "No security engine is connected.");
+    if (!configured) fail(404, "PATCH_KEY_NOT_CONFIGURED", "No patch key is saved for the security engine.");
+    if (!executeSecurityPatch) fail(503, "SECURITY_PATCH_UNAVAILABLE", "Patching from Helmsman is unavailable right now.");
+    let result;
+    try {
+      const target = parseInfrastructureServiceUrl(service.type, service.url);
+      const targetResolution = await resolveAndAuthorizeTarget(target, state.policy, {
+        lookup,
+        approvedHostCidrs: service.approvedHostCidrs || []
+      });
+      const namespace = infrastructureServiceCredentialNamespace(service, state.policy);
+      result = await credentialStore.useCredential(namespace, SECURITY_PATCH_KEY_FIELD, (patchKey) => (
+        executeSecurityPatch({ service, target, targetResolution, patchKey, action, input: Object.freeze(input) })
+      ));
+    } catch (error) {
+      // Following a job is a read every few seconds; its failures show on
+      // the page and would only crowd the log.
+      if (isJob) throwSecurityPatchError(error);
+      recordEvent({
+        level: "warn",
+        category: "connector",
+        event: "security_patch",
+        outcome: "failed",
+        service: "security",
+        operation: action,
+        code: securityPatchErrorCode(error)
+      });
+      throwSecurityPatchError(error);
+    }
+    // A job that just ended changed what is waiting and what is running.
+    if (SECURITY_PATCH_CHANGES.has(action) || (action === "job" && typeof result?.job?.outcome === "string")) {
+      const overview = authorizeSecurityRoute("remediationOverview", "GET", {});
+      securityCache.expire(`${service.id}:${service.targetRevision}:${overview.routeId}:${overview.path}`);
+    }
+    // A followed job is logged once: on the read that reports its end.
+    if (!isJob || typeof result?.job?.outcome === "string") {
+      recordEvent({
+        level: "info",
+        category: "connector",
+        event: "security_patch",
+        outcome: "succeeded",
+        service: "security",
+        operation: action
+      });
+    }
+    sendJson(response, 200, { ok: true, ...result });
+  }
+
+  function securityPatchErrorCode(error) {
+    return (error instanceof SecurityError || error instanceof ControlPlaneError) && /^[A-Z][A-Z_]{0,63}$/u.test(error.code)
+      ? error.code
+      : "ENGINE_ERROR";
+  }
+
+  // Engine refusals keep their plain sentence; everything else becomes a
+  // fixed code and message, never the error's own text.
+  function throwSecurityPatchError(error) {
+    if (error instanceof ControlPlaneError) throw error;
+    if (error instanceof SecurityError) {
+      if (error.code === "PATCH_REFUSED") fail(409, "PATCH_REFUSED", error.refusal?.reason || "The security engine refused that.");
+      if (error.code === "INVALID_PATCH_ACTION") fail(400, "INVALID_PATCH_ACTION", "That patch request is not valid.");
+      if (error.code === "PATCH_KEY_REFUSED") fail(502, "PATCH_KEY_REFUSED", "The security engine refused the saved patch key. Save the key again from the admin page.");
+      if (error.code === "PATCH_NOT_ENABLED") fail(502, "PATCH_NOT_ENABLED", "The security engine doesn't allow patching from Helmsman. Turn it on in the admin page's Access tab.");
+      if (error.code === "TLS_PIN_MISMATCH") fail(502, "TLS_PIN_MISMATCH", "The security engine's certificate didn't match the saved pin.");
+      fail(502, error.code === "UNREACHABLE" ? "UNREACHABLE" : "ENGINE_ERROR", error.code === "UNREACHABLE"
+        ? "The security engine could not be reached."
+        : "The security engine could not do that right now.");
+    }
+    fail(502, "ENGINE_ERROR", "The security engine could not do that right now.");
   }
 
   // POST /api/v2/security/marks { itemId, evidenceAt } marks a current plan
@@ -5951,6 +6165,17 @@ export async function createControlPlane(options) {
         await testInfrastructureService(request, response);
         return true;
       }
+      const securityPatchMatch = url.pathname.match(
+        /^\/api\/v2\/security\/patch\/(?:(preview|confirm|cancel|stop)|job\/([0-9a-f]{12}))$/u
+      );
+      if (securityPatchMatch) {
+        await securityPatchApi(request, response, url, securityPatchMatch[1] ?? "job", securityPatchMatch[2] ?? null);
+        return true;
+      }
+      if (url.pathname.startsWith("/api/v2/security/patch/")) {
+        await authenticate(request, { requireCsrf: false, requireFresh: false });
+        fail(404, "NOT_FOUND", "Not found.");
+      }
       const securityMarkMatch = url.pathname.match(/^\/api\/v2\/security\/marks(?:\/([^/]*))?$/u);
       if (securityMarkMatch) {
         await securityMarksApi(request, response, url, securityMarkMatch[1] ?? null);
@@ -5971,6 +6196,14 @@ export async function createControlPlane(options) {
       );
       if (infrastructureServiceTestMatch) {
         await testInfrastructureService(request, response, infrastructureServiceTestMatch[1]);
+        return true;
+      }
+      const securityPatchKeyMatch = url.pathname.match(
+        /^\/api\/v2\/infrastructure\/services\/([a-f0-9-]+)\/patch-key$/u
+      );
+      if (securityPatchKeyMatch) {
+        if (url.search) fail(404, "NOT_FOUND", "Not found.");
+        await securityPatchKeyApi(request, response, securityPatchKeyMatch[1]);
         return true;
       }
       const infrastructureServiceMatch = url.pathname.match(

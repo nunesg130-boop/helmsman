@@ -17,6 +17,7 @@ import {
   authorizeSecurityRoute,
   normalizeSecurityResponse
 } from "./security.mjs";
+import { authorizePatchAction, normalizePatchResponse, patchRefusal } from "./security-patch.mjs";
 
 // One read from the helmsman-security engine. HTTPS with a pinned leaf
 // certificate only, a bearer token sent only after the pin has been checked,
@@ -94,28 +95,29 @@ function bearerHeader(credentials) {
   return `Bearer ${token}`;
 }
 
+// Error bodies read on patch refusals: the engine's `{error, reason}` only.
+const MAXIMUM_REFUSAL_BYTES = 16 * 1024;
+
 /**
- * Performs one authorised, read-only engine request and resolves with the
- * normalised body. Errors are SecurityErrors whose code is UNREACHABLE,
- * TLS_PIN_MISMATCH, UNAUTHORIZED, UPSTREAM_ERROR or TOO_LARGE; HTTP failures
- * also carry `upstreamStatus`. Configuration that can never work fails before
- * any connection with ROUTE_NOT_ALLOWED, METHOD_NOT_ALLOWED,
- * INVALID_PARAMETERS, INVALID_TARGET or PIN_NOT_CONFIGURED.
- *
- * Only the named options are read: there is no way to pass headers, cookies
- * or a method through from the browser's request.
+ * One request over a freshly verified pinned connection. `authorization`
+ * is called only after the leaf certificate's hash and validity window are
+ * verified, so a secret is never prepared for an unverified peer. Answers
+ * `{status, payload}` for 2xx; a non-2xx answer either rejects with the
+ * read path's fixed codes or, with `refusals`, resolves `{status, payload}`
+ * where payload is the parsed JSON error body or null.
  */
-export async function performSecurityUpstreamRequest({
+async function pinnedJsonRequest({
   target,
   targetResolution,
-  credentials,
   fingerprint,
-  routeId,
-  parameters,
   signal,
-  version
-} = {}) {
-  const route = authorizeSecurityRoute(routeId, "GET", parameters);
+  version,
+  method,
+  path,
+  body = null,
+  authorization: authorize,
+  refusals = false
+}) {
   const { target: resolved, pinned } = resolvedTarget(target, targetResolution);
   const pin = normalizedFingerprint(fingerprint);
   if (!pin) {
@@ -135,25 +137,27 @@ export async function performSecurityUpstreamRequest({
   let authorization;
   try {
     // Reached only after the leaf hash and validity window were verified.
-    authorization = bearerHeader(credentials);
+    authorization = authorize();
   } catch (error) {
     verifiedSocket.destroy();
     throw error;
   }
   const userAgent = typeof version === "string" && VERSION.test(version) ? `Helmsman/${version}` : "Helmsman";
+  const payloadBytes = body === null ? null : Buffer.from(JSON.stringify(body), "utf8");
   const requestOptions = useVerifiedSocket({
     protocol: "https:",
     hostname: resolved.hostname,
     port: resolved.port,
-    method: "GET",
-    path: appendTargetPath(resolved, route.path),
+    method,
+    path: appendTargetPath(resolved, path),
     headers: {
       Host: resolved.authority,
       Accept: "application/json",
       "Accept-Encoding": "identity",
       Authorization: authorization,
       "User-Agent": userAgent,
-      Connection: "close"
+      Connection: "close",
+      ...(payloadBytes ? { "Content-Type": "application/json", "Content-Length": String(payloadBytes.length) } : {})
     },
     signal: requestSignal
   }, verifiedSocket);
@@ -165,9 +169,33 @@ export async function performSecurityUpstreamRequest({
       settled = true;
       reject(wrapError(error));
     };
+    const readJson = (response, limit, onBody) => {
+      readBoundedBody(response, limit).then((bytes) => {
+        if (settled) {
+          bytes.fill(0);
+          return;
+        }
+        const contentType = String(response.headers["content-type"] || "")
+          .split(";", 1)[0]
+          .trim()
+          .toLowerCase();
+        onBody(contentType === "application/json" && !htmlResponse(contentType, bytes) ? bytes : null, bytes);
+      }, (failure) => {
+        finishReject(failure.reason === "too-large"
+          ? transportFailure("TOO_LARGE", "The security engine response exceeded its safety limit.")
+          : transportFailure("UNREACHABLE", "The security engine response ended unexpectedly."));
+      });
+    };
     const upstream = https.request(requestOptions, (response) => {
       const status = Number(response.statusCode || 502);
       if (status < 200 || status >= 300) {
+        if (refusals && status >= 400 && status < 500) {
+          readJson(response, MAXIMUM_REFUSAL_BYTES, (json, bytes) => {
+            settled = true;
+            resolve({ status, bytes: json, discard: json ? null : bytes });
+          });
+          return;
+        }
         // The body is never read: close the connection instead of draining it.
         response.destroy();
         if (status === 401 || status === 403) {
@@ -187,42 +215,124 @@ export async function performSecurityUpstreamRequest({
         finishReject(transportFailure("UPSTREAM_ERROR", "The security engine returned a compressed response."));
         return;
       }
-      readBoundedBody(response, SECURITY_RESPONSE_LIMITS.maximumBodyBytes).then((body) => {
-        if (settled) {
-          body.fill(0);
-          return;
-        }
-        const contentType = String(response.headers["content-type"] || "")
-          .split(";", 1)[0]
-          .trim()
-          .toLowerCase();
-        if (contentType !== "application/json" || htmlResponse(contentType, body)) {
-          body.fill(0);
+      readJson(response, SECURITY_RESPONSE_LIMITS.maximumBodyBytes, (json, bytes) => {
+        if (!json) {
+          bytes.fill(0);
           finishReject(transportFailure("UPSTREAM_ERROR", "The security engine did not return JSON."));
           return;
         }
         settled = true;
-        resolve(body);
-      }, (failure) => {
-        finishReject(failure.reason === "too-large"
-          ? transportFailure("TOO_LARGE", "The security engine response exceeded its safety limit.")
-          : transportFailure("UNREACHABLE", "The security engine response ended unexpectedly."));
+        resolve({ status, bytes: json });
       });
     });
     upstream.on("error", finishReject);
     guardVerifiedSocket(upstream, verifiedSocket, () => {
       finishReject(transportFailure("TLS_PIN_MISMATCH", "The request did not use the pinned connection."));
     });
-    upstream.end();
+    upstream.end(payloadBytes || undefined);
   });
 
+  raw.discard?.fill(0);
+  if (!raw.bytes) return { status: raw.status, payload: null };
   let payload;
   try {
-    payload = JSON.parse(raw.toString("utf8"));
+    payload = JSON.parse(raw.bytes.toString("utf8"));
   } catch {
-    throw transportFailure("UPSTREAM_ERROR", "The security engine returned malformed JSON.");
+    if (raw.status >= 200 && raw.status < 300) {
+      throw transportFailure("UPSTREAM_ERROR", "The security engine returned malformed JSON.");
+    }
+    payload = null;
   } finally {
-    raw.fill(0);
+    raw.bytes.fill(0);
   }
+  return { status: raw.status, payload };
+}
+
+/**
+ * One read-only request to the helmsman-security engine, over pinned HTTPS.
+ *
+ * Fails with a SecurityError whose code is UNREACHABLE (connection errors and
+ * timeouts), TLS_PIN_MISMATCH, UNAUTHORIZED, UPSTREAM_ERROR or TOO_LARGE;
+ * HTTP failures also carry `upstreamStatus`. Configuration that can never
+ * work fails before any connection with ROUTE_NOT_ALLOWED, METHOD_NOT_ALLOWED,
+ * INVALID_PARAMETERS, INVALID_TARGET or PIN_NOT_CONFIGURED.
+ *
+ * Only the named options are read: there is no way to pass headers, cookies
+ * or a method through from the browser's request.
+ */
+export async function performSecurityUpstreamRequest({
+  target,
+  targetResolution,
+  credentials,
+  fingerprint,
+  routeId,
+  parameters,
+  signal,
+  version
+} = {}) {
+  const route = authorizeSecurityRoute(routeId, "GET", parameters);
+  const { payload } = await pinnedJsonRequest({
+    target,
+    targetResolution,
+    fingerprint,
+    signal,
+    version,
+    method: "GET",
+    path: route.path,
+    authorization: () => bearerHeader(credentials)
+  });
   return normalizeSecurityResponse(routeId, payload);
+}
+
+function patchKeyHeader(patchKey) {
+  try {
+    return bearerHeader({ token: patchKey });
+  } catch {
+    throw transportFailure("PATCH_KEY_REFUSED", "The saved patch key is missing or not usable.");
+  }
+}
+
+/**
+ * One patch action (security-patch.mjs's fixed table) with the engine's
+ * patch key, over the same pinned HTTPS. Never retried. Besides the read
+ * path's codes it fails with PATCH_KEY_REFUSED (401, or a key that can't be
+ * sent), PATCH_NOT_ENABLED (a bare 404: the engine has no patch key), or
+ * PATCH_REFUSED with `.refusal = {error, reason}` for the engine's plain
+ * refusals (busy, expired, stopped, admin_only...).
+ */
+export async function performSecurityPatchRequest({
+  target,
+  targetResolution,
+  patchKey,
+  fingerprint,
+  action,
+  input,
+  signal,
+  version
+} = {}) {
+  const request = authorizePatchAction(action, input);
+  const { status, payload } = await pinnedJsonRequest({
+    target,
+    targetResolution,
+    fingerprint,
+    signal,
+    version,
+    method: request.method,
+    path: request.path,
+    body: request.body,
+    authorization: () => patchKeyHeader(patchKey),
+    refusals: true
+  });
+  if (status >= 200 && status < 300) return normalizePatchResponse(action, payload);
+  if (status === 401) {
+    throw transportFailure("PATCH_KEY_REFUSED", "The security engine refused the saved patch key.", status);
+  }
+  const refusal = patchRefusal(payload);
+  if (status === 404 && (refusal.error === null || payload?.error === "not found")) {
+    throw transportFailure("PATCH_NOT_ENABLED", "The security engine has no patch key, so it doesn't take patches from Helmsman.", status);
+  }
+  const error = new SecurityError(409, "PATCH_REFUSED", refusal.reason);
+  error.upstreamStatus = status;
+  error.refusal = refusal;
+  throw error;
 }

@@ -1,4 +1,4 @@
-# Helmsman v1.24.2
+# Helmsman v1.25.0
 
 Helmsman is a self-hosted operations center for a homelab's media services and infrastructure. It runs as one portable Linux container on Docker Desktop, Linux, macOS, compatible NAS platforms, AMD64, and ARM64.
 
@@ -14,6 +14,19 @@ Helmsman is a self-hosted operations center for a homelab's media services and i
 This Helmsman is the media and infrastructure dashboard in this repository. It
 is not affiliated with or derived from the existing Kubernetes project also
 named [Helmsman](https://github.com/mkubaczyk/helmsman).
+
+## v1.25.0
+
+**Security → Patching, and a "needs you" list on the Overview.** Helmsman can now show what needs patching, and the owner can patch from it, within the security engine's limits.
+
+- **System overview** gets a short "needs you" list under its title, one line per thing (a failed patch, machines waiting, a stop that's on, Wazuh or apt trouble). Each line opens **Security → Patching**. When nothing needs you, the list isn't there at all.
+- **Security → Patching** lists each machine with updates waiting, with a **Preview** button. Recent patches, machines that didn't report, the daily apt check, and a link to the admin page share one card of folding rows. A red banner shows while an emergency stop is on, and Wazuh trouble is one yellow line that opens.
+- **Patch from Helmsman (optional):** **Preview** shows the exact package list, the engine's checks and warnings, and a countdown. **Patch now** exists only there, and only when every check passed. While a patch runs, Helmsman follows it step by step. **Emergency stop** turns patching off everywhere after a second tap.
+- **What stays on the admin page:** turning the stop off, removing snapshots, patch settings and running the apt check. Helmsman links to the admin page for these.
+- **Owner only, and never Helmy.** The buttons need a **Patch key**, an optional field on the security engine's connector (encrypted and write-only, kept when you change the token or the network settings, dropped if the engine's address or pin changes). Helmy's `security_status` adds one line of patching counts and states, with no machine or package names, and has no patch tool.
+- **Phones:** the Security tab's bottom bar is **Overview · Incidents · Patching · In Depth · More**; Logs and Settings are under **More**.
+- **Demo:** `npm run demo` includes fake patching you can preview and run; `--patch-stopped` starts with the stop on.
+- **Needs** helmsman-security with engine PR #44 (patching from Helmsman). To patch from here, turn on **Allow Helmsman to patch** on the admin page's Access tab and paste the key into the connector's **Patch key** field. Without a key, the list and the page work read only.
 
 ## v1.24.2
 
@@ -665,11 +678,11 @@ Helmsman's project-owned logging mark. Original generic VM/container workload
 drawings are also bundled. See
 [the asset notices](assets/services/THIRD_PARTY_NOTICES.md).
 
-Helmsman v1.24.2 combines built-in logging, optional Loki search, Portainer monitoring, a private persistent state/artwork cache, and a small, fixed set of confirmed recovery actions under Infrastructure with targeted media recovery actions and Helmsman's cluster-aware Proxmox model:
+Helmsman v1.25.0 combines built-in logging, optional Loki search, Portainer monitoring, a private persistent state/artwork cache, and a small, fixed set of confirmed recovery actions under Infrastructure with targeted media recovery actions and Helmsman's cluster-aware Proxmox model:
 
 - Media and Infrastructure are separate workspaces inside the same authenticated application, and only the selected workspace's navigation is shown;
 - the desktop sidebar collapses to an icon rail, remembers that preference, keeps its navigation scrollable at high browser zoom, and keeps its collapse control in the sidebar's brand row (under the brand mark when collapsed);
-- the **Security** workspace reads one helmsman-security engine through fixed read-only GET routes over pinned HTTPS with a bearer token; every Security route is owner only, and Helmsman has no security action, proxy or write route;
+- the **Security** workspace reads one helmsman-security engine through fixed read-only GET routes over pinned HTTPS with a bearer token; every Security route is owner only. With an optional, owner-only patch key it can also preview, start and cancel apt patches and turn the emergency stop on, within the engine's limits, through a fixed table of five actions; nothing else is sent, and there is no proxy;
 - Infrastructure **Overview** contains only already-configured Proxmox and Portainer connections plus their current read-only signals, while the always-available categorized **Connectors** view owns supported-provider discovery, setup, and editing;
 - the Media workspace has dedicated **Overview**, **Discover**, **Library**, **Requests**, **Activity**, **Calendar**, **Health**, and **Connections** views; the legacy `#/home` URL redirects to canonical `#/overview`;
 - Media **Connections** groups every supported integration by purpose: media server, requests, media management, indexers, download clients, and subtitles;
@@ -712,7 +725,7 @@ Helmsman v1.24.2 combines built-in logging, optional Loki search, Portainer moni
 
 ## Deploy the published container
 
-Helmsman is distributed as the public Linux AMD64/ARM64 image `ghcr.io/nunesg130-boop/helmsman`. The `v1.24.2` Git tag runs the contracts and architecture smoke tests, publishes the version, `latest`, and full-commit image tags, and creates a GitHub Release containing ready-to-use `compose.yaml`, `container.env.example`, and `SHA256SUMS` assets. The release deployment files pin `ghcr.io/nunesg130-boop/helmsman` to the exact multi-architecture manifest digest (`@sha256:...`).
+Helmsman is distributed as the public Linux AMD64/ARM64 image `ghcr.io/nunesg130-boop/helmsman`. The `v1.25.0` Git tag runs the contracts and architecture smoke tests, publishes the version, `latest`, and full-commit image tags, and creates a GitHub Release containing ready-to-use `compose.yaml`, `container.env.example`, and `SHA256SUMS` assets. The release deployment files pin `ghcr.io/nunesg130-boop/helmsman` to the exact multi-architecture manifest digest (`@sha256:...`).
 
 Download those three files from the matching [GitHub Release](https://github.com/nunesg130-boop/helmsman/releases) into one directory, verify the two deployment files against `SHA256SUMS`, open a terminal there, and make sure Docker Desktop or Docker Engine is running. No source checkout, Dockerfile, Node.js installation, or server-side image build is required.
 

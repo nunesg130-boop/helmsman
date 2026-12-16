@@ -544,3 +544,70 @@ test("demo edge uses only placeholder addresses and names", { timeout: 60_000 },
   for (const [ip] of json.matchAll(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/gu)) assert.match(ip, placeholder, ip);
   for (const [host] of json.matchAll(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:com|net|org|io)\b/gu)) assert.match(host, /\.example\.com$/u, host);
 });
+
+test("demo patching overview shows what needs you, and the demo can patch", { timeout: 60_000 }, async () => {
+  const demo = await startDemo({ port: 0 });
+  try {
+    const auth = await demoOwner(demo, "Patching test");
+    const overview = await request(demo, "/api/v2/security/patching", "GET", undefined, auth);
+    assert.equal(overview.status, 200, JSON.stringify(overview.json));
+    assert.equal(overview.json.available, true);
+    assert.equal(overview.json.canPatch, true);
+    assert.ok(overview.json.engine.needsYou.length > 0);
+    assert.ok(overview.json.engine.needsYou.some(({ kind }) => kind === "waiting"));
+    assert.ok(overview.json.engine.waiting.length > 0);
+    assert.ok(overview.json.engine.recent.some(({ origin }) => origin === "helmsman"));
+    assert.equal(overview.json.engine.stop.any, false);
+  } finally {
+    await demo.stop();
+  }
+});
+
+test("demo preview then confirm reaches Patched", { timeout: 60_000 }, async () => {
+  const demo = await startDemo({ port: 0 });
+  try {
+    const auth = await demoOwner(demo, "Patch flow test");
+    const overview = await request(demo, "/api/v2/security/patching", "GET", undefined, auth);
+    const target = overview.json.engine.waiting.find((row) => row.nothingToPatch !== true);
+    const preview = await request(demo, "/api/v2/security/patch/preview", "POST", { vmid: target.vmid }, auth);
+    assert.equal(preview.status, 200, JSON.stringify(preview.json));
+    assert.equal(preview.json.view.ok, true);
+    assert.ok(preview.json.view.packages.update.length > 0);
+    const confirm = await request(demo, "/api/v2/security/patch/confirm", "POST", { jobId: preview.json.view.jobId, hash: preview.json.view.hash }, auth);
+    assert.equal(confirm.status, 200, JSON.stringify(confirm.json));
+    let job = null;
+    const states = [];
+    for (let poll = 0; poll < 10 && !job?.outcome; poll += 1) {
+      const answer = await request(demo, `/api/v2/security/patch/job/${preview.json.view.jobId}`, "GET", undefined, auth);
+      assert.equal(answer.status, 200, JSON.stringify(answer.json));
+      job = answer.json.job;
+      states.push(job.state);
+    }
+    assert.equal(job.outcome, "done");
+    assert.ok(states.includes("upgrading"));
+    const again = await request(demo, "/api/v2/security/patch/confirm", "POST", { jobId: preview.json.view.jobId, hash: preview.json.view.hash }, auth);
+    assert.equal(again.status, 409);
+    assert.equal(again.json.code, "PATCH_REFUSED");
+    const stopOn = await request(demo, "/api/v2/security/patch/stop", "POST", {}, auth);
+    assert.equal(stopOn.status, 200, JSON.stringify(stopOn.json));
+    const stopped = await request(demo, "/api/v2/security/patching", "GET", undefined, auth);
+    assert.equal(stopped.json.engine.stop.any, true);
+    const refused = await request(demo, "/api/v2/security/patch/preview", "POST", { vmid: target.vmid }, auth);
+    assert.equal(refused.status, 409);
+    assert.match(refused.json.message, /emergency stop is on/i);
+  } finally {
+    await demo.stop();
+  }
+});
+
+test("--patch-stopped shows the stop", { timeout: 60_000 }, async () => {
+  const demo = await startDemo({ port: 0, patchStopped: true });
+  try {
+    const auth = await demoOwner(demo, "Patch stopped test");
+    const overview = await request(demo, "/api/v2/security/patching", "GET", undefined, auth);
+    assert.equal(overview.json.engine.stop.any, true);
+    assert.equal(overview.json.engine.needsYou[0].kind, "stop");
+  } finally {
+    await demo.stop();
+  }
+});

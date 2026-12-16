@@ -3,7 +3,7 @@ import { once } from "node:events";
 import https from "node:https";
 import test from "node:test";
 
-import { performSecurityUpstreamRequest } from "../server/security-transport.mjs";
+import { performSecurityPatchRequest, performSecurityUpstreamRequest } from "../server/security-transport.mjs";
 import { createSelfSignedTlsFixture } from "./helpers/self-signed-tls.mjs";
 
 const TOKEN = "engine_read_token.0123456789";
@@ -17,8 +17,18 @@ const WRONG_FINGERPRINT = "0".repeat(64);
 async function fixtureServer(handler) {
   const requests = [];
   const server = https.createServer({ key: KEY, cert: CERTIFICATE }, (request, response) => {
-    requests.push({ method: request.method, url: request.url, headers: { ...request.headers } });
-    handler(request, response);
+    const entry = { method: request.method, url: request.url, headers: { ...request.headers }, body: "" };
+    requests.push(entry);
+    if (request.method === "GET") {
+      handler(request, response);
+      return;
+    }
+    const chunks = [];
+    request.on("data", (chunk) => chunks.push(chunk));
+    request.on("end", () => {
+      entry.body = Buffer.concat(chunks).toString("utf8");
+      handler(request, response);
+    });
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -304,5 +314,92 @@ test("routes and targets are validated before any connection is made", async (t)
     performSecurityUpstreamRequest(options(fixture.resolution, { target: "https://other.example.test:9443" })),
     (error) => error?.code === "INVALID_TARGET"
   );
+  assert.equal(fixture.requests.length, 0);
+});
+
+const PATCH_KEY = "engine_patch_key.9876543210";
+
+function patchOptions(resolution, overrides = {}) {
+  return {
+    target: resolution.target.url,
+    targetResolution: resolution,
+    patchKey: Buffer.from(PATCH_KEY),
+    fingerprint: FINGERPRINT,
+    action: "preview",
+    input: { vmid: 110 },
+    ...overrides
+  };
+}
+
+test("patch request uses the patch key, POST JSON, pinned", async (t) => {
+  const fixture = await fixtureServer((_request, response) => json(response, 200, { job: { id: "dddddddddddd", reason: "x" }, view: { ok: true } }));
+  t.after(fixture.close);
+  const body = await performSecurityPatchRequest(patchOptions(fixture.resolution));
+  assert.deepEqual(body, { job: { id: "dddddddddddd" }, view: { ok: true } });
+  const [sent] = fixture.requests;
+  assert.equal(sent.method, "POST");
+  assert.equal(sent.url, "/api/v1/patch/preview");
+  assert.equal(sent.headers.authorization, `Bearer ${PATCH_KEY}`);
+  assert.equal(sent.headers["content-type"], "application/json");
+  assert.equal(sent.body, JSON.stringify({ vmid: 110 }));
+  assert.equal(Number(sent.headers["content-length"]), Buffer.byteLength(sent.body));
+
+  await performSecurityPatchRequest(patchOptions(fixture.resolution, { action: "job", input: { jobId: "dddddddddddd" } }));
+  assert.equal(fixture.requests[1].method, "GET");
+  assert.equal(fixture.requests[1].url, "/api/v1/patch/job/dddddddddddd");
+  assert.equal(fixture.requests[1].body, "");
+});
+
+test("a wrong pin never sends the patch key", async (t) => {
+  const fixture = await fixtureServer((_request, response) => json(response, 200, {}));
+  t.after(fixture.close);
+  await assert.rejects(
+    performSecurityPatchRequest(patchOptions(fixture.resolution, { fingerprint: WRONG_FINGERPRINT })),
+    (error) => error?.code === "TLS_PIN_MISMATCH"
+  );
+  assert.equal(fixture.requests.length, 0);
+});
+
+test("read transport still refuses anything but its GET routes", async () => {
+  await assert.rejects(
+    performSecurityUpstreamRequest({ target: "https://x.test", routeId: "preview", fingerprint: FINGERPRINT }),
+    (error) => error?.code === "ROUTE_NOT_ALLOWED"
+  );
+});
+
+test("401 maps to PATCH_KEY_REFUSED and a bare 404 to PATCH_NOT_ENABLED", async (t) => {
+  let status = 401;
+  const fixture = await fixtureServer((_request, response) => json(response, status, { error: status === 401 ? "unauthorized" : "not found" }));
+  t.after(fixture.close);
+  await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution)), (error) => error?.code === "PATCH_KEY_REFUSED");
+  status = 404;
+  await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution)), (error) => error?.code === "PATCH_NOT_ENABLED");
+});
+
+test("409 body surfaces the refusal reason", async (t) => {
+  const fixture = await fixtureServer((_request, response) => json(response, 409, { error: "busy", reason: "A patch is already running." }));
+  t.after(fixture.close);
+  await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution)), (error) => {
+    assert.equal(error.code, "PATCH_REFUSED");
+    assert.equal(error.status, 409);
+    assert.deepEqual(error.refusal, { error: "busy", reason: "A patch is already running." });
+    return true;
+  });
+});
+
+test("a 403 admin_only and a 404 not_found with a reason are refusals, not key errors", async (t) => {
+  let answer = [403, { error: "admin_only", reason: "That can only be done on the admin page." }];
+  const fixture = await fixtureServer((_request, response) => json(response, ...answer));
+  t.after(fixture.close);
+  await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution, { action: "stop", input: {} })), (error) => error.code === "PATCH_REFUSED" && error.refusal.error === "admin_only");
+  answer = [404, { error: "not_found", reason: "No such preview." }];
+  await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution, { action: "cancel", input: { jobId: "dddddddddddd" } })), (error) => error.code === "PATCH_REFUSED" && error.refusal.reason === "No such preview.");
+});
+
+test("an invalid patch action fails before any connection", async (t) => {
+  const fixture = await fixtureServer((_request, response) => json(response, 200, {}));
+  t.after(fixture.close);
+  await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution, { action: "settings" })), (error) => error?.code === "INVALID_PATCH_ACTION");
+  await assert.rejects(performSecurityPatchRequest(patchOptions(fixture.resolution, { patchKey: Buffer.from("has space") })), (error) => error?.code === "PATCH_KEY_REFUSED" || error?.code === "UNAUTHORIZED");
   assert.equal(fixture.requests.length, 0);
 });

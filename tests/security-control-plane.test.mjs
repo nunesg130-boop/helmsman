@@ -50,12 +50,13 @@ function request(port, pathname, options = {}) {
 
 // `read(input)` stands in for the broker's executeSecurityRead; every call is
 // recorded with its route id, parameters and decrypted token.
-async function start({ read, ...extra } = {}) {
+async function start({ read, patch, ...extra } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "helmsman-security-control-"));
   const store = new StateStore(root);
   await store.initialize();
   const setupToken = await store.rotateUnclaimedSetupToken();
   const reads = [];
+  const patches = [];
   const controlPlane = await createControlPlane({
     stateStore: store,
     dataDir: root,
@@ -75,6 +76,15 @@ async function start({ read, ...extra } = {}) {
         parameters: structuredClone(input.parameters)
       });
       return read ? read(input) : { route: input.routeId };
+    },
+    executeSecurityPatch: async (input) => {
+      patches.push({
+        action: input.action,
+        input: structuredClone(input.input),
+        patchKey: Buffer.isBuffer(input.patchKey) ? input.patchKey.toString("utf8") : input.patchKey,
+        keys: Object.keys(input).sort()
+      });
+      return patch ? patch(input) : { job: { id: "dddddddddddd", state: "previewed" } };
     }
   });
   const server = http.createServer(async (incoming, response) => {
@@ -103,6 +113,7 @@ async function start({ read, ...extra } = {}) {
     store,
     setupToken,
     reads,
+    patches,
     controlPlane,
     server,
     port: server.address().port,
@@ -937,6 +948,440 @@ test("an upstream 404 for an incident detail comes back as UPSTREAM_ERROR with u
     assert.equal(response.json.reason, "UPSTREAM_ERROR");
     assert.equal(response.json.upstreamStatus, 404);
     assert.equal(response.json.engine, null);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("GET /api/v2/security/patching returns the engine's patching overview through the cache", async () => {
+  const overview = { needsYou: [], enabled: true, patchFromHelmsman: false };
+  const context = await start({ read: () => overview });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const first = await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    assert.equal(first.json.available, true);
+    assert.deepEqual(first.json.engine, overview);
+    await get(context, authentication, "/api/v2/security/patching");
+    assert.deepEqual(context.reads.map(({ routeId, parameters }) => [routeId, parameters]), [["remediationOverview", {}]]);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("the patching overview is owner-only and GET-only", async () => {
+  const context = await start({ read: () => ({ needsYou: [] }) });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const anonymous = await request(context.port, "/api/v2/security/patching", { origin: context.origin });
+    assert.equal(anonymous.status, 401);
+    const post = await request(context.port, "/api/v2/security/patching", { method: "POST", ...authentication, body: {} });
+    assert.equal(post.status, 405);
+    const query = await get(context, authentication, "/api/v2/security/patching?vmid=1");
+    assert.equal(query.status, 400);
+    assert.equal(context.reads.length, 0);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("the patching overview stays cached past browsing eviction", async () => {
+  let reachable = true;
+  const context = await start({
+    securityCacheTtlMs: 0,
+    read: (input) => {
+      if (!reachable) throw new SecurityError(502, "UNREACHABLE", "The security engine could not be reached.");
+      return { route: input.routeId };
+    }
+  });
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const good = await get(context, authentication, "/api/v2/security/patching");
+    for (let index = 0; index < 270; index += 1) {
+      const id = `0a1b2c3d-4e5f-4a6b-8c7d-${String(index).padStart(12, "0")}`;
+      await get(context, authentication, `/api/v2/security/incidents/${id}`);
+    }
+    reachable = false;
+    const stale = await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(stale.json.available, false);
+    assert.deepEqual(stale.json.engine, good.json.engine);
+  } finally {
+    await stop(context);
+  }
+});
+
+const PATCH_KEY = "hs_patch-key-that-must-stay-encrypted-and-write-only";
+
+function putPatchKey(context, authentication, id, patchKey, method = "PUT") {
+  return request(context.port, `/api/v2/infrastructure/services/${id}/patch-key`, {
+    method,
+    ...authentication,
+    ...(method === "PUT" ? { body: { patchKey } } : {})
+  });
+}
+
+async function engineMetadata(context, authentication, id) {
+  const list = await get(context, authentication, "/api/v2/infrastructure/services");
+  const services = Array.isArray(list.json) ? list.json : list.json.services || list.json.items || [];
+  return { raw: list, service: services.find((entry) => entry.id === id) };
+}
+
+test("patch key saves, reports configured, and is never returned", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    assert.equal(engine.patchKeyConfigured, false);
+    const saved = await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+    assert.deepEqual(saved.json, { patchKeyConfigured: true });
+    const { raw, service } = await engineMetadata(context, authentication, engine.id);
+    assert.equal(service.patchKeyConfigured, true);
+    assert.equal(JSON.stringify(raw.json).includes(PATCH_KEY), false);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("saving the connector with a new token keeps the patch key", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    const updated = await request(context.port, `/api/v2/infrastructure/services/${engine.id}`, {
+      method: "PUT",
+      ...authentication,
+      body: { credentials: { token: `${SECURITY_TOKEN}-rotated` } }
+    });
+    assert.equal(updated.status, 200, JSON.stringify(updated.json));
+    assert.equal(updated.json.patchKeyConfigured, true);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("changing the engine address drops the patch key", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    const updated = await request(context.port, `/api/v2/infrastructure/services/${engine.id}`, {
+      method: "PUT",
+      ...authentication,
+      body: { url: "https://security-1.test:9443/", credentials: { token: SECURITY_TOKEN } }
+    });
+    assert.equal(updated.status, 200, JSON.stringify(updated.json));
+    assert.equal(updated.json.patchKeyConfigured, false);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("DELETE removes the patch key", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    const removed = await putPatchKey(context, authentication, engine.id, null, "DELETE");
+    assert.equal(removed.status, 200, JSON.stringify(removed.json));
+    assert.deepEqual(removed.json, { patchKeyConfigured: false });
+    const { service } = await engineMetadata(context, authentication, engine.id);
+    assert.equal(service.patchKeyConfigured, false);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("patch key routes need a session with CSRF, a valid key, and a security engine", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    const noCsrf = await request(context.port, `/api/v2/infrastructure/services/${engine.id}/patch-key`, {
+      method: "PUT", cookie: authentication.cookie, origin: authentication.origin, body: { patchKey: PATCH_KEY }
+    });
+    assert.equal(noCsrf.status, 403, JSON.stringify(noCsrf.json));
+    const anonymous = await request(context.port, `/api/v2/infrastructure/services/${engine.id}/patch-key`, {
+      method: "PUT", origin: context.origin, body: { patchKey: PATCH_KEY }
+    });
+    assert.equal(anonymous.status, 401);
+    for (const patchKey of ["", "has space", "x".repeat(5000), 42]) {
+      const bad = await putPatchKey(context, authentication, engine.id, patchKey);
+      assert.equal(bad.status, 400, `${String(patchKey).slice(0, 10)}: ${JSON.stringify(bad.json)}`);
+    }
+    const extra = await request(context.port, `/api/v2/infrastructure/services/${engine.id}/patch-key`, {
+      method: "PUT", ...authentication, body: { patchKey: PATCH_KEY, other: 1 }
+    });
+    assert.equal(extra.status, 400);
+    const missing = await putPatchKey(context, authentication, "00000000-0000-4000-8000-000000000000", PATCH_KEY);
+    assert.equal(missing.status, 404);
+    const getMethod = await request(context.port, `/api/v2/infrastructure/services/${engine.id}/patch-key`, { ...authentication });
+    assert.equal(getMethod.status, 405);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("security cache: expire keeps the last good copy but forces the next read", async () => {
+  let at = 0;
+  let value = 1;
+  const cache = createSecurityCache({ ttlMs: 60_000, now: () => at });
+  assert.equal((await cache.get("k", async () => value)).engine, 1);
+  value = 2;
+  assert.equal((await cache.get("k", async () => value)).engine, 1);
+  cache.expire("k");
+  at = 1;
+  assert.equal((await cache.get("k", async () => value)).engine, 2);
+  cache.expire("k");
+  const failed = await cache.get("k", async () => { throw new SecurityError(502, "UNREACHABLE", "x"); });
+  assert.equal(failed.available, false);
+  assert.equal(failed.engine, 2);
+  cache.expire("missing");
+});
+
+function patchPost(context, authentication, action, body) {
+  return request(context.port, `/api/v2/security/patch/${action}`, { method: "POST", ...authentication, body });
+}
+
+async function engineWithKey(context) {
+  const authentication = await claim(context);
+  const engine = await createEngine(context, authentication);
+  const saved = await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+  assert.equal(saved.status, 200);
+  return { authentication, engine };
+}
+
+test("patch POSTs need a session, CSRF and the owner; GET job needs a session", async () => {
+  const context = await start();
+  try {
+    const { authentication } = await engineWithKey(context);
+    const anonymous = await request(context.port, "/api/v2/security/patch/preview", { method: "POST", origin: context.origin, body: { vmid: 110 } });
+    assert.equal(anonymous.status, 401);
+    const noCsrf = await request(context.port, "/api/v2/security/patch/preview", { method: "POST", cookie: authentication.cookie, origin: authentication.origin, body: { vmid: 110 } });
+    assert.equal(noCsrf.status, 403);
+    const anonymousJob = await request(context.port, "/api/v2/security/patch/job/dddddddddddd", { origin: context.origin });
+    assert.equal(anonymousJob.status, 401);
+    const getPreview = await request(context.port, "/api/v2/security/patch/preview", { ...authentication });
+    assert.equal(getPreview.status, 405);
+    const unknown = await patchPost(context, authentication, "settings", {});
+    assert.equal(unknown.status, 404);
+    assert.equal(context.patches.length, 0);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("without a patch key the patch routes answer 404 and nothing is sent", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    await createEngine(context, authentication);
+    const response = await patchPost(context, authentication, "preview", { vmid: 110 });
+    assert.equal(response.status, 404);
+    assert.equal(response.json.code, "PATCH_KEY_NOT_CONFIGURED");
+    assert.equal(context.patches.length, 0);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("confirm forwards only jobId and hash, with the patch key, never the read token", async () => {
+  const context = await start();
+  try {
+    const { authentication } = await engineWithKey(context);
+    const hash = "b".repeat(64);
+    const response = await patchPost(context, authentication, "confirm", { jobId: "dddddddddddd", hash });
+    assert.equal(response.status, 200, JSON.stringify(response.json));
+    assert.equal(response.json.ok, true);
+    assert.equal(context.patches.length, 1);
+    assert.equal(context.patches[0].action, "confirm");
+    assert.deepEqual(context.patches[0].input, { jobId: "dddddddddddd", hash });
+    assert.equal(context.patches[0].patchKey, PATCH_KEY);
+    assert.equal(context.patches[0].keys.includes("credentials"), false);
+    assert.equal(JSON.stringify(response.json).includes(PATCH_KEY), false);
+    const extra = await patchPost(context, authentication, "confirm", { jobId: "dddddddddddd", hash, vmid: 1 });
+    assert.equal(extra.status, 400);
+    const stopWithOff = await patchPost(context, authentication, "stop", { on: false });
+    assert.equal(stopWithOff.status, 400);
+    assert.equal(context.patches.length, 1);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("each action reaches the engine with its own fields; job is a GET", async () => {
+  const context = await start();
+  try {
+    const { authentication } = await engineWithKey(context);
+    assert.equal((await patchPost(context, authentication, "preview", { vmid: 110 })).status, 200);
+    assert.equal((await patchPost(context, authentication, "cancel", { jobId: "dddddddddddd" })).status, 200);
+    assert.equal((await patchPost(context, authentication, "stop", {})).status, 200);
+    assert.equal((await get(context, authentication, "/api/v2/security/patch/job/dddddddddddd")).status, 200);
+    assert.deepEqual(context.patches.map(({ action, input }) => [action, input]), [
+      ["preview", { vmid: 110 }],
+      ["cancel", { jobId: "dddddddddddd" }],
+      ["stop", {}],
+      ["job", { jobId: "dddddddddddd" }]
+    ]);
+    const badJob = await get(context, authentication, "/api/v2/security/patch/job/NOPE");
+    assert.equal(badJob.status, 404);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("after confirm, cancel or stop the patching overview is read fresh", async () => {
+  const context = await start({ read: () => ({ needsYou: [], patchFromHelmsman: true }) });
+  try {
+    const { authentication } = await engineWithKey(context);
+    await get(context, authentication, "/api/v2/security/patching");
+    await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(context.reads.length, 1);
+    await patchPost(context, authentication, "stop", {});
+    await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(context.reads.length, 2);
+    await patchPost(context, authentication, "preview", { vmid: 110 });
+    await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(context.reads.length, 2);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("engine refusals answer 409 with the engine's reason; outages answer 502", async () => {
+  let failure = null;
+  const context = await start({ patch: () => { throw failure; } });
+  try {
+    const { authentication } = await engineWithKey(context);
+    failure = Object.assign(new SecurityError(409, "PATCH_REFUSED", "A patch is already running."), { refusal: { error: "busy", reason: "A patch is already running." } });
+    const busy = await patchPost(context, authentication, "preview", { vmid: 110 });
+    assert.equal(busy.status, 409);
+    assert.equal(busy.json.code, "PATCH_REFUSED");
+    assert.equal(busy.json.message, "A patch is already running.");
+    failure = new SecurityError(502, "UNREACHABLE", "The security engine could not be reached.");
+    const down = await patchPost(context, authentication, "preview", { vmid: 110 });
+    assert.equal(down.status, 502);
+    assert.equal(down.json.code, "UNREACHABLE");
+    failure = new SecurityError(502, "PATCH_KEY_REFUSED", "The security engine refused the saved patch key.");
+    const key = await patchPost(context, authentication, "preview", { vmid: 110 });
+    assert.equal(key.json.code, "PATCH_KEY_REFUSED");
+    failure = new Error(`internal ${PATCH_KEY}`);
+    const weird = await patchPost(context, authentication, "preview", { vmid: 110 });
+    assert.equal(weird.status, 502);
+    assert.equal(JSON.stringify(weird.json).includes(PATCH_KEY), false);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("patch events record the action and outcome, never the key, hash or packages", async () => {
+  const recorded = [];
+  const context = await start({
+    eventJournal: { query: () => [], record: (event) => { recorded.push(event); } },
+    patch: () => ({ job: { id: "dddddddddddd" }, view: { packages: { update: [{ pkg: "openssl-secret-name" }] } } })
+  });
+  try {
+    const { authentication } = await engineWithKey(context);
+    const hash = "c".repeat(64);
+    await patchPost(context, authentication, "preview", { vmid: 110 });
+    await patchPost(context, authentication, "confirm", { jobId: "dddddddddddd", hash });
+    const events = JSON.stringify(recorded);
+    assert.match(events, /security_patch/);
+    assert.match(events, /confirm/);
+    for (const secret of [PATCH_KEY, hash, "openssl-secret-name"]) assert.equal(events.includes(secret), false, secret);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("the patching overview says whether this session can patch", async () => {
+  let patchFromHelmsman = true;
+  const context = await start({ securityCacheTtlMs: 0, read: () => ({ needsYou: [], patchFromHelmsman }) });
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    let response = await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(response.json.patchKeyConfigured, false);
+    assert.equal(response.json.canPatch, false);
+    await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    response = await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(response.json.patchKeyConfigured, true);
+    assert.equal(response.json.canPatch, true);
+    patchFromHelmsman = false;
+    response = await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(response.json.canPatch, false);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("a job read that reports an ended job refreshes the patching overview", async () => {
+  let ended = false;
+  const context = await start({
+    read: () => ({ needsYou: [], patchFromHelmsman: true }),
+    patch: (input) => (input.action === "job"
+      ? { job: { id: "dddddddddddd", state: ended ? "done" : "upgrading", outcome: ended ? "done" : null }, running: null }
+      : { job: { id: "dddddddddddd" } })
+  });
+  try {
+    const { authentication } = await engineWithKey(context);
+    await get(context, authentication, "/api/v2/security/patching");
+    await get(context, authentication, "/api/v2/security/patch/job/dddddddddddd");
+    await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(context.reads.length, 1, "a running job leaves the overview cached");
+    ended = true;
+    await get(context, authentication, "/api/v2/security/patch/job/dddddddddddd");
+    await get(context, authentication, "/api/v2/security/patching");
+    assert.equal(context.reads.length, 2, "an ended job makes the next overview read fresh");
+  } finally {
+    await stop(context);
+  }
+});
+
+test("a network policy change keeps the patch key", async () => {
+  const context = await start();
+  try {
+    const authentication = await claim(context);
+    const engine = await createEngine(context, authentication);
+    await putPatchKey(context, authentication, engine.id, PATCH_KEY);
+    const policy = await request(context.port, "/api/v2/config", {
+      method: "PUT",
+      ...authentication,
+      body: { allowedCidrs: ["10.0.0.0/8", "192.168.0.0/16"], allowPublicHttps: false }
+    });
+    assert.equal(policy.status, 200, JSON.stringify(policy.json));
+    const { service } = await engineMetadata(context, authentication, engine.id);
+    assert.notEqual(service.targetRevision, engine.targetRevision);
+    assert.equal(service.patchKeyConfigured, true);
+  } finally {
+    await stop(context);
+  }
+});
+
+test("following a job records one event when it ends, not one per read", async () => {
+  const recorded = [];
+  let reads = 0;
+  const context = await start({
+    eventJournal: { query: () => [], record: (event) => { recorded.push(event); } },
+    patch: (input) => {
+      if (input.action !== "job") return { job: { id: "dddddddddddd" } };
+      reads += 1;
+      if (reads === 3) throw new SecurityError(502, "UNREACHABLE", "The security engine could not be reached.");
+      return { job: { id: "dddddddddddd", state: reads >= 5 ? "done" : "upgrading", outcome: reads >= 5 ? "done" : null }, running: null };
+    }
+  });
+  try {
+    const { authentication } = await engineWithKey(context);
+    for (let index = 0; index < 5; index += 1) await get(context, authentication, "/api/v2/security/patch/job/dddddddddddd");
+    const jobEvents = recorded.filter((event) => event.event === "security_patch" && event.operation === "job");
+    assert.equal(jobEvents.length, 1, JSON.stringify(jobEvents));
+    assert.equal(jobEvents[0].outcome, "succeeded");
   } finally {
     await stop(context);
   }
